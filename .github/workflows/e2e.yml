@@ -14,6 +14,10 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Gerar fixtures CPG locais (nao versionadas)
+        run: |
+          npx vite-node scripts/generate-cpg-fixture.ts
+          npx vite-node scripts/ufla-compliance/regen-target-docx.mjs "resumo-expandido-cpg-ufla-4-a-6-paginas-a-lavagem-do-ouro-e-a-lavagem-da-memoria.docx"
       - name: Instalar Chromium (Playwright)
         run: npx playwright install --with-deps chromium
       - name: E2E (fluxo real do app no navegador)

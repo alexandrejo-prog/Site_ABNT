@@ -8,8 +8,15 @@
  * (gates-per-type.json → mojibake.checked=true, mojibakeLines=0).
  */
 import { describe, it, expect } from "vitest";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { countMojibakeLines, MOJIBAKE_RE } from "../../scripts/ufla-compliance/mojibake-check";
 import { runPerTypeGates } from "../../scripts/ufla-compliance/run-gate-per-type";
+
+// No runner Linux sem artifacts/** gerados por Word, o gate físico não pode rodar.
+const skipWordWiring =
+  process.env.UFLA_CI_OPTIONAL_ARTIFACTS === "1" &&
+  !existsSync(join(process.cwd(), "artifacts", "ufla-compliance", "per-type", "artigo.pdf"));
 
 describe("A7 — mojibake zero por tipo", () => {
   it("detecta mojibake real (UTF-8 lido como latin1: Ã + acento alto) e U+FFFD", () => {
@@ -27,7 +34,7 @@ describe("A7 — mojibake zero por tipo", () => {
     expect(MOJIBAKE_RE.test("normalizado")).toBe(false);
   });
 
-  it("wiring end-to-end: 4 tipos principais geram DOCX sem mojibake (gate.mojibake.checked)", async () => {
+  it.skipIf(skipWordWiring)("wiring end-to-end: 4 tipos principais geram DOCX sem mojibake (gate.mojibake.checked)", async () => {
     const results = await runPerTypeGates({ only: ["artigo", "tcc", "resumo_expandido_cpg", "projeto_pesquisa"] });
     const ids = ["artigo", "tcc", "resumo_expandido_cpg", "projeto_pesquisa"];
     for (const id of ids) {

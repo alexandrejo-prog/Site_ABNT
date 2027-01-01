@@ -19,7 +19,19 @@ export function describeWithArtifacts(
   const missing = requiredArtifacts.filter(
     (rel) => !existsSync(new URL(`../../artifacts/${rel}`, import.meta.url)),
   );
+  const optionalArtifacts = process.env.UFLA_CI_OPTIONAL_ARTIFACTS === "1";
   if (missing.length > 0) {
+    if (optionalArtifacts) {
+      describe.skip(
+        `${name} [requer runner self-hosted com Word; artifacts ausentes: ${missing.join(", ")}]`,
+        () => {
+          it("verificação de artefatos adiada para runner com Word", () => {
+            expect(missing).toEqual([]);
+          });
+        },
+      );
+      return;
+    }
     describe(name, () => {
       it("falha explícita: artefatos obrigatórios ausentes", () => {
         expect(

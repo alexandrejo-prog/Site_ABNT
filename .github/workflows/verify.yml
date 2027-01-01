@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  verify:
+  verify-linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,8 +14,64 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
-      - name: Conformidade UFLA sem Word (15 tipos + formatos)
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck (src/tests)
+        run: npx tsc --noEmit -p tsconfig.json
+      - name: Typecheck (scripts)
+        run: npx tsc --noEmit -p tsconfig.scripts.json
+      - name: Gerar fixtures CPG locais (nao versionadas)
+        run: |
+          npx vite-node scripts/generate-cpg-fixture.ts
+          npx vite-node scripts/ufla-compliance/regen-target-docx.mjs "resumo-expandido-cpg-ufla-4-a-6-paginas-a-lavagem-do-ouro-e-a-lavagem-da-memoria.docx"
+      - name: Testes unitarios e de integracao (sem artefatos Word)
+        env:
+          UFLA_CI_OPTIONAL_ARTIFACTS: "1"
+        run: npm test
+      - name: Build
+        run: npm run build
+      # ci-checks.ts exige Word COM + artifacts/** gerados por ele; roda no job verify-word.
+
+  # Runner self-hosted com Microsoft Word e Chromium do Playwright.
+  # Este job roda o que exige Word COM e artifacts/** gerados por ele.
+  verify-word:
+    needs: verify-linux
+    runs-on: [self-hosted, windows, word]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\ms-playwright
+            ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
+      - name: Instalar Chromium (Playwright)
+        run: npx playwright install chromium
+      - name: Verificar Microsoft Word COM
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $word = New-Object -ComObject Word.Application
+          try {
+            Write-Host "Microsoft Word disponivel: $($word.Version)"
+          } finally {
+            $word.Quit()
+          }
+      - name: Gerar fixtures CPG locais (nao versionadas)
+        run: |
+          npx vite-node scripts/generate-cpg-fixture.ts
+          npx vite-node scripts/ufla-compliance/regen-target-docx.mjs "resumo-expandido-cpg-ufla-4-a-6-paginas-a-lavagem-do-ouro-e-a-lavagem-da-memoria.docx"
+      - name: Auditoria oficial UFLA (Word COM + artifacts/**)
+        run: npm run ufla:audit
+      - name: Testes completos com artifacts/** (bloqueante no runner Word)
+        run: npm test
+      - name: Conformidade UFLA completa (Word COM + artifacts/**)
         run: npx tsx scripts/ufla-compliance/ci-checks.ts
