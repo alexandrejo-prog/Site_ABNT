@@ -4,6 +4,19 @@
 > `artifacts/ufla-compliance/report.md`. Este arquivo registra apenas o histórico
 > das rodadas e as ressalvas de cada execução.
 
+## 2027-01-01 — Correções de CI e lock da auditoria (PR #22) — PENDENTE DE CONFIRMAÇÃO
+
+### Alterações
+- `scripts/ufla-compliance/run-ufla-audit.ts` (`d4d5c30`): `acquireLock()` cria o diretório de `artifacts/ufla-audit/.audit.lock` com `mkdirSync(..., { recursive: true })` antes de gravar o lock; corrige o `ENOENT` no runner `Site-ABNT-Word-Runner` em checkout limpo.
+- `src/original-file-store.ts` removido na consolidação do PR #22 (`c692491`): arquivo sem imports; a remoção alterou o fingerprint de `6f03d1100d21144e` para `ba62e732a22c94a8`, regenerado e sincronizado em `artifacts/**` e docs na auditoria de 2027-01-01 (`overall: passed`, 13/13 gates, `2027-01-01T21:52:09.820Z`).
+- A alteração de `d4d5c30` em `scripts/` muda o `sourceFingerprint` calculado da fonte para **`50807f631e810c6f`**.
+
+### Estado da validação
+- Fingerprint **`50807f631e810c6f`**: **pendente de confirmação pelo `verify-word`** no runner; não há declaração de `overall: passed` para este novo hash.
+- O `verify-word` anterior (run `53207893093`, commit `9b83ca2`) falhou em `23:02:51Z` com `ENOENT` em `artifacts/ufla-audit/.audit.lock`; o commit `d4d5c30` corrige essa causa.
+- `ba62e732a22c94a8`: evidência histórica da última auditoria completa (`13/13 gates passed`, `overall: passed`), preservada em `artifacts/**` até nova regeneração.
+- Follow-up pós-merge: `docs/FOLLOWUP_CI_PR22.md`.
+
 ## 2027-01-01 — Auditoria pós-correção (13/13 gates) — FULL COMPLIANCE APROVADO
 
 ### Alterações

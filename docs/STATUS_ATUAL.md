@@ -6,9 +6,12 @@
 
 ## Última Atualização
 - Data: 2027-01-01
-- Status: **APROVADO — FULL COMPLIANCE GATE APROVADO (13/13 gates passed)**
+- Status: **ÚLTIMA AUDITORIA COMPLETA APROVADA (13/13 gates, hash ba62e732a22c94a8); PR #22 no commit d4d5c30 com verify-word PENDENTE (fonte 50807f631e810c6f)**
 - Branch: `fix/auditoria-ufla-release-2027-01-01`
-- Auditoria oficial (`npm run ufla:audit`): **exit 0, overall passed (165s)** — **13/13 gates passed, 0 failed**. Evidência canônica regenerada em `2027-01-01T21:52:09.820Z`; `sourceFingerprint` **`ba62e732a22c94a8`**.
+- Commit atual do PR #22: `d4d5c30` — `scripts/ufla-compliance/run-ufla-audit.ts` (`acquireLock`) cria `artifacts/ufla-audit/` com `mkdirSync(..., { recursive: true })` antes de gravar `.audit.lock`, corrigindo o `ENOENT` em checkout limpo do runner `Site-ABNT-Word-Runner`.
+- Fingerprint da fonte no commit `d4d5c30`: **`50807f631e810c6f`** — **pendente de confirmação pelo `verify-word`**; não há declaração de `overall: passed` para este novo hash.
+- Última auditoria oficial completa registrada: **exit 0, overall passed (165s)** — **13/13 gates passed, 0 failed**. Evidência canônica regenerada em `2027-01-01T21:52:09.820Z`; `sourceFingerprint` **`ba62e732a22c94a8`**, incluindo a consolidação do PR #22 (`c692491`) e a remoção de `src/original-file-store.ts` (sem imports; fingerprint anterior `6f03d1100d21144e`).
+- Follow-up pós-merge: `docs/FOLLOWUP_CI_PR22.md`.
 - Conclusão literal do `report.md`: "Renderização, preservação, OOXML e análise física revalidados com evidência atual (Word + PDF + OOXML). FULL COMPLIANCE GATE APROVADO — DOCX gerado conforme o Manual de Normalização da UFLA: pré-textuais, textuais, pós-textuais, referências/citações, figuras, seções, tabelas com w:tblHeader, equações OMML nativas, paginação e física PDF com detecção real de imagens (12), tabelas (61) e equações (0; física OMML validada na fixture eq-fixture)."
 - Evidência física: Word COM abriu sem reparo; 276 páginas, 0 overlaps / 0 cutoffs / 0 páginas em branco; 15/15 tipos renderizados e validados fisicamente (`perTypeGate: passed` 15/15, `perTypePhysicalGate: passed` 15/15).
 - Fidelidade preview↔DOCX (`previewDiffGate`): **6/6 templates passed** (Δpáginas = 0 em todos; snapshot/referência PDF em sincronia).
@@ -28,7 +31,7 @@ Habilitada a opção **"Dissertação por artigos"** no seletor (checkbox sob o 
 
 **Testes reais (mesma rodada, com o DOCX do usuário `Dissertação_coxia_v1.docx` — relatório completo em `docs/RELATORIO_FINAL_DISSERTACAO_POR_ARTIGOS.md`):** round-trip real (`npx tsx tmp/test-article-based-real.mts`) — importação detectou title/author/programa/orientador/workType `dissertacao`, a variante sem avisos (o documento já é organizado em 3 artigos, cada um com próprio RESUMO e “# REFERÊNCIAS”), 0 erros bloqueantes e DOCX exportado `artifacts/dissertacao-por-artigos/coxia-por-artigos.docx`; validador `npm run skill:validate -- … --type=dissertacao` **APROVADO (68 ✅ / 0 ❌)**; abertura/atualização de campos/TOC e exportação **PDF via Word COM sem reparos — 111 folhas A4 físico (595.32×841.92 pt)** (`artifacts/dissertacao-por-artigos/coxia-por-artigos.pdf`); **e2e Playwright 14/14 PASSED** (32.7s, inclui o fluxo real importar→preencher→gerar→baixar→Word com o DOCX original).
 
-## Suíte de Testes (estado corrente — 2027-01-01)
+## Suíte de Testes (última auditoria completa — 2027-01-01, hash ba62e732a22c94a8; d4d5c30 pendente no verify-word)
 - Auditoria interna (`report.md`/`gates.json`): 1941 passed, 10 skipped, 0 failed, 239 arquivos — `codeGate: passed`.
 - Build: OK (tsc + vite)
 - `tsc --noEmit`: 0 erros (src + tests)
@@ -36,14 +39,14 @@ Habilitada a opção **"Dissertação por artigos"** no seletor (checkbox sob o 
 - `lint` (src + tests): 0 erros, 0 warnings
 - e2e/Lighthouse: não reexecutados nesta rodada; valores históricos abaixo não são status corrente.
 
-## Gates (scripts/ufla-compliance) — estado corrente 2027-01-01
+## Gates (scripts/ufla-compliance) — última auditoria completa 2027-01-01 (hash ba62e732a22c94a8)
 - **overall: PASSED** — 13/13 passed, 0 failed.
 - PASSED: `codeGate`, `ooxmlGate`, `contentPreservationGate`, `renderedLayoutGate`, `fullComplianceGate`, `perTypeGate`, `formatsCrossGate`, `perTypePhysicalGate`, `previewDiffGate`, `previewPdfReferenceGate`, `coverageDocxPdfGate`, `tocPageConsistencyGate`, `footnotePhysicalGate`.
 - `perTypeGate`: 15/15 passed (inclui `tcc`, `projeto_pesquisa`, `monografia_draft`, `dissertacao_draft`, `tese_draft`).
 - `perTypePhysicalGate`: PASSED 15/15 (Word COM 16.0; A4 + paginação OOXML↔PDF; 0 falhas).
 - `previewDiffGate`: PASSED 6/6 templates (Δpáginas = 0; similaridades ≥ 0.65).
 - `ooxmlGate`: PASSED — 0 achados estruturais (os 5 achados anteriores — `body-spacing-1-5`, `body-first-line-indent`, `body-justified`, `toc-style`, `table-source` — foram fechados).
-- `sourceFingerprint`: **`ba62e732a22c94a8`**.
+- `sourceFingerprint`: **`ba62e732a22c94a8`** (última auditoria completa); fonte atual em `d4d5c30`: **`50807f631e810c6f`** (pendente de confirmação pelo `verify-word`).
 - `report.md` declara conformidade plena (todos os gates passed).
 - Detalhes e histórico em `docs/DEFEITOS_CONHECIDOS.md` e `CHANGELOG.md`.
 
