@@ -34,9 +34,6 @@ export interface PaginationValidation {
   preTextualPages: number;
 }
 
-const PAGE_W = 595.32;
-const PAGE_H = 841.92;
-
 function sectionInfos(documentXml: string): Array<{ header: boolean; start?: number }> {
   const sects = documentXml.match(/<w:sectPr[^>]*>[\s\S]*?<\/w:sectPr>/g) ?? [];
   return sects.map((s) => {
@@ -50,22 +47,28 @@ function siblingPdfPath(docxPath: string): string {
   return join(dirname(docxPath), basename(docxPath, extname(docxPath)) + ".pdf");
 }
 
-/** Detecta número de página no canto superior direito (zona do cabeçalho, < 70 pt do topo). */
+/** Detecta número de página no canto superior direito (zona do cabeçalho, < 70 pt do topo).
+ *  Usa a geometria REAL de cada página: o trabalho pode ter seções em paisagem
+ *  (quadros/tabelas largos, permitidos pelo Manual UFLA) e aí o canto superior
+ *  direito não está em 841,92 pt de altura. */
 async function collectPdfPageNumbers(pdfPath: string): Promise<{ pages: Array<{ page: number; value: number }>; numPages: number }> {
   const buffer = readFileSync(pdfPath);
   const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer) }).promise;
   const pages: Array<{ page: number; value: number }> = [];
   for (let p = 1; p <= doc.numPages; p++) {
     const page = await doc.getPage(p);
+    const viewport = page.getViewport({ scale: 1 });
+    const pageW = viewport.width;
+    const pageH = viewport.height;
     const tc = await page.getTextContent();
     const items = (tc.items as Array<{ str: string; transform: number[] }>).map((it) => ({
       t: it.str.trim(),
       x: it.transform[4],
-      yTop: PAGE_H - it.transform[5],
+      yTop: pageH - it.transform[5],
     }));
     const nums = items
       .filter((it) => /^\d{1,3}$/.test(it.t))
-      .filter((it) => it.yTop < 70 && it.x > PAGE_W * 0.7)
+      .filter((it) => it.yTop < 70 && it.x > pageW * 0.7)
       .map((it) => parseInt(it.t, 10));
     if (nums.length > 0) pages.push({ page: p, value: nums[0] });
   }
@@ -94,8 +97,13 @@ export async function validatePagination(docxPath: string, pdfPath?: string, doc
     const zip = new AdmZip(docxPath);
     const documentXml = zip.readAsText("word/document.xml");
     const sections = sectionInfos(documentXml);
-    const textual = sections.filter((s) => s.header);
-    const preTextual = sections.filter((s) => !s.header);
+    // A seção textual começa na primeira seção com w:headerReference. Seções
+    // seguintes sem headerReference próprio (ex.: seção paisagem que herda o
+    // cabeçalho da anterior) continuam textuais — nunca viram pré-textuais
+    // apenas por não repetirem o headerReference.
+    const firstTextualIdx = sections.findIndex((s) => s.header);
+    const textual = firstTextualIdx >= 0 ? sections.slice(firstTextualIdx) : [];
+    const preTextual = firstTextualIdx >= 0 ? sections.slice(0, firstTextualIdx) : sections;
 
     if (sections.length === 0) {
       result.isValid = false;

@@ -1,13 +1,10 @@
 import { existsSync } from "node:fs";
-import { describe } from "vitest";
+import { describe, expect, it } from "vitest";
 
 /**
- * Describe que PULA a suíte quando algum artefato obrigatório de artifacts/
- * não existe (ex.: CI do GitHub Actions, que não roda o pipeline Word/PDF
- * que regenera artifacts/).
- *
- * WORKSLOP-003: testes que leem artefatos devem falhar OU pular até a
- * regeneração — nunca aprovar estado falso por artefato desatualizado.
+ * Describe que FALHA EXPLICITAMENTE quando algum artefato obrigatório de
+ * artifacts/ não existe. Não há skip silencioso: ausência de evidência não
+ * pode ser confundida com aprovação.
  *
  * @param name nome do describe (mesmo contrato do vitest)
  * @param requiredArtifacts caminhos relativos a artifacts/
@@ -22,5 +19,17 @@ export function describeWithArtifacts(
   const missing = requiredArtifacts.filter(
     (rel) => !existsSync(new URL(`../../artifacts/${rel}`, import.meta.url)),
   );
-  describe.skipIf(missing.length > 0)(name, fn);
+  if (missing.length > 0) {
+    describe(name, () => {
+      it("falha explícita: artefatos obrigatórios ausentes", () => {
+        expect(
+          missing,
+          `Artefatos obrigatórios ausentes: ${missing.join(", ")}. ` +
+            "Rode o pipeline oficial (npm run ufla:audit) nesta máquina com Word; esta suíte não aprova sem evidência.",
+        ).toEqual([]);
+      });
+    });
+    return;
+  }
+  describe(name, fn);
 }

@@ -214,9 +214,15 @@ export async function computeCoverage(): Promise<{
   for (const table of ooxmlTables) {
     // Cada célula da primeira linha gera janelas (prefixo/meio/sufixo); casa se
     // QUALQUER janela aparecer numa página com região de tabela detectada.
-    const hit = table.probes.length > 0
-      ? pdfPages.find((p) => (tablesByPage[String(p.page)] ?? 0) > 0 && table.probes.some((probe) => p.cmp.includes(probe)))
-      : undefined;
+    const probeHit = (p: PdfPageText): boolean => table.probes.some((probe) => p.cmp.includes(probe));
+    let hit =
+      table.probes.length > 0
+        ? pdfPages.find((p) => (tablesByPage[String(p.page)] ?? 0) > 0 && probeHit(p))
+        : undefined;
+    // Fallback: tabelas SEM bordas (ex.: itens de questionário no apêndice)
+    // renderizam como texto corrido — a análise física não marca a folha como
+    // "com tabela", e o casamento passa a valer por CONTEÚDO em qualquer folha.
+    if (!hit && table.probes.length > 0) hit = pdfPages.find(probeHit);
     if (hit) {
       matched++;
       pageMap.push({ index: table.index, page: hit.page });

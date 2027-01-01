@@ -7,12 +7,17 @@ import { escapeHtml, inlineMarkupToHtml } from "./editor-markup";
 import katex from "katex";
 import { ommlToLatex } from "./omml-to-latex";
 import {
+  applyFieldContentSections,
   calculateTextualStartPage,
   extractReferencesSection,
   parseEditorContent,
+  structureArticleBasedBody,
+  isArticleBasedPartFrame,
   type DocxGenerationInput,
   type EditorBlock,
 } from "./export-docx";
+import { formatUflaPpgProgram } from "./ufla-ppg-programs";
+import { normalizeSemicolonKeywords } from "./keyword-normalizer";
 import { buildFlowingImpactText } from "./impact-indicators";
 import type { ImportedDocumentImage } from "./imported-images";
 import type { ImportedTable } from "./imported-tables";
@@ -23,8 +28,10 @@ import {
 import {
   CPG_RULES,
   UFLA_RULES,
+  isArticleBasedDissertation,
   isCpgWork,
   isResearchProject,
+  isUflaCollectionWork,
   type WorkTypeValue,
 } from "./ufla-rules";
 import { normalizeWorkType } from "./work-type-resolver";
@@ -164,22 +171,37 @@ function calculateRealPages(
   let currentHeight = 0;
   let currentPage = bodyStartPage;
   const minRemainingPx = ptToPx(BODY_SIZE_PT) * 1.5 * 2;
+  let hasContentOnPage = false;
+  let previousBlock: EditorBlock | undefined;
 
   for (const block of bodyBlocks) {
     const isHeading =
       block.type === "heading1" || block.type === "heading2" || block.type === "heading3";
     const height = estimateBlockHeight(block, importedImages, importedTables);
     const remaining = USABLE_HEIGHT_PX - currentHeight;
-    if (isHeading && remaining < height + minRemainingPx) {
+    const forcedPageBreak =
+      block.type === "heading1" &&
+      !block.centeredTitle &&
+      hasContentOnPage &&
+      !(previousBlock && isArticleBasedPartFrame(previousBlock));
+    if (forcedPageBreak) {
       currentPage += 1;
       currentHeight = height;
-    } else if (currentHeight + height > USABLE_HEIGHT_PX) {
-      currentPage += 1;
-      currentHeight = height;
+      hasContentOnPage = true;
     } else {
-      currentHeight += height;
+      if (isHeading && hasContentOnPage && remaining < height + minRemainingPx) {
+        currentPage += 1;
+        currentHeight = height;
+      } else if (hasContentOnPage && currentHeight + height > USABLE_HEIGHT_PX) {
+        currentPage += 1;
+        currentHeight = height;
+      } else {
+        currentHeight += height;
+      }
+      hasContentOnPage = true;
     }
     if (isHeading) record(block.text, currentPage);
+    previousBlock = block;
   }
 
   if (references.length > 0) {
@@ -201,13 +223,53 @@ function calculateRealPages(
   return pageMap;
 }
 
+function bodyPageChunks(blocks: EditorBlock[], articleBasedFormat: boolean): EditorBlock[][] {
+  const chunks: EditorBlock[][] = [];
+  let current: EditorBlock[] = [];
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index];
+    const forcedPageBreak =
+      block.type === "heading1" &&
+      !block.centeredTitle &&
+      current.length > 0 &&
+      !(articleBasedFormat && index > 0 && isArticleBasedPartFrame(blocks[index - 1]));
+    if (forcedPageBreak) {
+      chunks.push(current);
+      current = [];
+    }
+    current.push(block);
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks.length > 0 ? chunks : [[]];
+}
+
+function previewHtmlFitsWithReferences(
+  headerHtml: string,
+  bodyBlocks: EditorBlock[],
+  references: string[],
+  importedImages: ImportedDocumentImage[],
+  importedTables: ImportedTable[],
+): boolean {
+  const bodyHeight = bodyBlocks.reduce(
+    (sum, block) => sum + estimateBlockHeight(block, importedImages, importedTables),
+    0,
+  );
+  const bodyLinePx = ptToPx(BODY_SIZE_PT) * 1.5;
+  const referencesHeight =
+    references.reduce((sum, reference) => sum + bodyLinePx * estimateLineCount(reference, BODY_SIZE_PT), 0) +
+    ptToPx(BODY_SIZE_PT) * 3;
+  const headerPlain = headerHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  const headerHeight = bodyLinePx * estimateLineCount(headerPlain, BODY_SIZE_PT) + ptToPx(BODY_SIZE_PT) * 8;
+  return headerHeight + bodyHeight + referencesHeight <= USABLE_HEIGHT_PX;
+}
+
 export type PreviewTemplateId = "general" | "article" | "cpg" | "research-project";
 
 function previewTemplateFor(workType: WorkTypeValue): PreviewTemplateId {
   const normalizedWorkType = normalizeWorkType(workType);
   if (isResearchProject(normalizedWorkType)) return "research-project";
   if (isCpgWork(normalizedWorkType)) return "cpg";
-  if (normalizedWorkType === "artigo" || normalizedWorkType === "artigo_cientifico_ufla") {
+  if (normalizedWorkType === "artigo" || isUflaCollectionWork(normalizedWorkType)) {
     return "article";
   }
   return "general";
@@ -454,6 +516,9 @@ function bodyBlockHtml(
 ): string {
   switch (block.type) {
     case "heading1":
+      // Título centralizado (lista de "Referências" própria de cada artigo da
+      // dissertação por artigos) — espelha o sectionTitle do DOCX.
+      if (block.centeredTitle) return unnumberedTitle(block.text);
       return headingHtml(1, block.text);
     case "heading2":
       return headingHtml(2, block.text);
@@ -475,7 +540,8 @@ function bodyBlockHtml(
     case "source":
       return sourceHtml(block.text);
     case "reference":
-      return "";
+      // Lista própria de um artigo (dissertação por artigos) mantida no corpo.
+      return referencesHtml([block.text]);
     default:
       return paragraphOrCaption(block.text);
   }
@@ -595,9 +661,9 @@ function workTypeSpecificNatureHtml(fields: DocxGenerationInput["fields"]): stri
   const prog = fields.program || fields.course || "Programa de Pós-Graduação";
   switch (fields.workType) {
     case "tese":
-      return `Tese apresentada ao ${prog} da Universidade Federal de Lavras como parte dos requisitos para obtenção do título de Doutor.`;
+      return `Tese apresentada à Universidade Federal de Lavras, como parte das exigências do ${fields.program ? formatUflaPpgProgram(fields.program) || prog : "Programa de Pós-Graduação"}, para obtenção do título de Doutor em Ciências.`;
     case "dissertacao":
-      return `Dissertação apresentada ao ${prog} da Universidade Federal de Lavras como parte dos requisitos para obtenção do título de Mestre.`;
+      return `Dissertação apresentada à Universidade Federal de Lavras, como parte das exigências do ${fields.program ? formatUflaPpgProgram(fields.program) || prog : "Programa de Pós-Graduação"}, para obtenção do título de Mestre em Ciências.`;
     case "monografia":
       return `Monografia apresentada à Universidade Federal de Lavras como parte dos requisitos para obtenção do título de ${fields.course || "graduação"}.`;
     case "projeto_pesquisa":
@@ -627,7 +693,7 @@ function resumoAbstractHtml(fields: DocxGenerationInput["fields"], abstractPageC
     unnumberedTitle("Resumo"),
     simpleParagraph(fields.resumo || " "),
     fields.palavrasChave
-      ? `<p class="preview-simple preview-indent-none"><strong>Palavras-chave: </strong>${inlineMarkupToHtml(cleanMojibakeText(ensureTrailingPeriod(fields.palavrasChave)))}</p>`
+      ? `<p class="preview-simple preview-indent-none"><strong>Palavras-chave: </strong>${inlineMarkupToHtml(cleanMojibakeText(ensureTrailingPeriod(normalizeSemicolonKeywords(fields.palavrasChave))))}</p>`
       : "",
   ]
     .filter(Boolean)
@@ -636,7 +702,7 @@ function resumoAbstractHtml(fields: DocxGenerationInput["fields"], abstractPageC
     unnumberedTitle("Abstract"),
     simpleParagraph(fields.abstractText || " "),
     fields.keywords
-      ? `<p class="preview-simple preview-indent-none"><strong>Keywords: </strong>${inlineMarkupToHtml(cleanMojibakeText(ensureTrailingPeriod(fields.keywords)))}</p>`
+      ? `<p class="preview-simple preview-indent-none"><strong>Keywords: </strong>${inlineMarkupToHtml(cleanMojibakeText(ensureTrailingPeriod(normalizeSemicolonKeywords(fields.keywords))))}</p>`
       : "",
   ]
     .filter(Boolean)
@@ -738,7 +804,10 @@ function generalPreview(input: DocxGenerationInput): string {
   const editorReferences = parsedBlocks
     .filter((block) => block.type === "reference")
     .map((block) => block.text);
-  const extractedReferencesSection = extractReferencesSection(bodyBlocksAll);
+  const articleBasedFormat = isArticleBasedDissertation(fields.workType, fields.articleBasedFormat);
+  const extractedReferencesSection = articleBasedFormat
+    ? structureArticleBasedBody(bodyBlocksAll, fields)
+    : extractReferencesSection(bodyBlocksAll);
   const bodyBlocks = extractedReferencesSection.bodyBlocks;
   const references = [
     ...splitParagraphs(fields.referencias),
@@ -757,7 +826,10 @@ function generalPreview(input: DocxGenerationInput): string {
   const importedTables = input.importedTables ?? [];
 
   const presentTexts = bodyTextsInBody(bodyBlocks);
-  const bodyHtml = bodyBlocks.map((block) => bodyBlockHtml(block, importedImages, importedTables, presentTexts)).filter(Boolean).join("");
+  const bodyChunks = bodyPageChunks(bodyBlocks, articleBasedFormat);
+  const bodyHtmlChunks = bodyChunks.map((chunk) =>
+    chunk.map((block) => bodyBlockHtml(block, importedImages, importedTables, presentTexts)).filter(Boolean).join(""),
+  );
 
   // Montagem das páginas pré-textuais com contagem real (DECISION-010). O helper
   // pushPre conta a página física de cada bloco e registra os títulos que entram
@@ -862,7 +934,9 @@ function generalPreview(input: DocxGenerationInput): string {
   return [
     `<div class="preview-document" data-template="general" data-work-type="${fields.workType}" data-first-line-cm="${FIRST_LINE_CM}" data-long-quote-cm="${LONG_QUOTE_INDENT_CM}">`,
     ...preTextual,
-    page(pageNumberHeader(bodyStartPage) + bodyHtml, "preview-body-flow"),
+    ...bodyHtmlChunks.map((chunkHtml, chunkIndex) =>
+      page(pageNumberHeader(bodyStartPage + chunkIndex) + chunkHtml, "preview-body-flow"),
+    ),
     ...postTextual,
     `</div>`,
   ].join("\n");
@@ -871,9 +945,10 @@ function generalPreview(input: DocxGenerationInput): string {
 function articlePreview(input: DocxGenerationInput): string {
   const { fields } = input;
   const blocks = parseEditorContent(input.editorText);
-  const bodyBlocks = blocks.filter(
+  const contentBlocks = blocks.filter(
     (block) => block.type !== "reference" && normalizeForDetection(block.text) !== "REFERENCIAS",
   );
+  const bodyBlocks = applyFieldContentSections(input.fields, contentBlocks, "article").blocks;
   const references = blocks
     .filter((block) => block.type === "reference")
     .map((block) => block.text);
@@ -901,20 +976,28 @@ function articlePreview(input: DocxGenerationInput): string {
     .join("");
 
   const referencesSection = referencesHtml(effectiveReferences);
-  const referencesBlock = referencesSection
-    ? `<section class="preview-page preview-references">${pageNumberHeader(2)}<h2 class="preview-unnumbered-title">REFERÊNCIAS</h2>${referencesSection}</section>`
-    : "";
+  const referencesInline =
+    referencesSection &&
+    previewHtmlFitsWithReferences(header, bodyBlocks, effectiveReferences, input.importedImages ?? [], input.importedTables ?? [])
+      ? unnumberedTitle("Referências") + referencesSection
+      : "";
+  const referencesBlock =
+    referencesSection && !referencesInline
+      ? `<section class="preview-page preview-references">${pageNumberHeader(2)}<h2 class="preview-unnumbered-title">REFERÊNCIAS</h2>${referencesSection}</section>`
+      : "";
+  const postTextualBlock = (title: string, value: string): string =>
+    hasText(value)
+      ? `<section class="preview-page preview-references"><h2 class="preview-unnumbered-title">${escapeHtml(title)}</h2>${splitParagraphs(value).map(simpleParagraph).join("")}</section>`
+      : "";
 
   return [
     `<div class="preview-document" data-template="article" data-work-type="${fields.workType}" data-first-line-cm="${FIRST_LINE_CM}" data-long-quote-cm="${LONG_QUOTE_INDENT_CM}">`,
-    page(pageNumberHeader(1) + header + bodyHtml, "preview-article-flow"),
+    page(pageNumberHeader(1) + header + bodyHtml + referencesInline, "preview-article-flow"),
     referencesBlock,
+    postTextualBlock("APÊNDICE A", fields.apendices),
+    postTextualBlock("ANEXOS", fields.anexos),
     `</div>`,
   ].join("\n");
-}
-
-function normalizeSemicolonKeywords(value: string): string {
-  return value.replace(/\s*;\s*/g, "; ").replace(/;\s*$/, "").trim();
 }
 
 function cpgPreview(input: DocxGenerationInput): string {
@@ -946,13 +1029,19 @@ function cpgPreview(input: DocxGenerationInput): string {
     .join("");
 
   const referencesSection = referencesHtml(references, { noBold: true });
-  const referencesBlock = referencesSection
-    ? `<section class="preview-page preview-references">${pageNumberHeader(2)}<h2 class="preview-unnumbered-title">${escapeHtml(referenceTitle || "REFERÊNCIAS")}</h2>${referencesSection}</section>`
-    : "";
+  const referencesInline =
+    referencesSection &&
+    previewHtmlFitsWithReferences(header, bodyBlocks, references, input.importedImages ?? [], input.importedTables ?? [])
+      ? unnumberedTitle(referenceTitle || "REFERÊNCIAS") + referencesSection
+      : "";
+  const referencesBlock =
+    referencesSection && !referencesInline
+      ? `<section class="preview-page preview-references"><h2 class="preview-unnumbered-title">${escapeHtml(referenceTitle || "REFERÊNCIAS")}</h2>${referencesSection}</section>`
+      : "";
 
   return [
     `<div class="preview-document" data-template="cpg" data-work-type="${fields.workType}" data-first-line-cm="${CPG_RULES.typography.paragraphFirstLineCm}">`,
-    page(pageNumberHeader(1) + header + bodyHtml, "preview-cpg-flow"),
+    page(header + bodyHtml + referencesInline, "preview-cpg-flow"),
     referencesBlock,
     `</div>`,
   ].join("\n");
@@ -968,10 +1057,18 @@ function researchProjectPreview(input: DocxGenerationInput): string {
   ];
   const importedImages = input.importedImages ?? [];
   const importedTables = input.importedTables ?? [];
-  const bodyHtml = bodyBlocks
-    .map((block) => bodyBlockHtml(block, importedImages, importedTables, bodyTextsInBody(bodyBlocks)))
-    .filter(Boolean)
-    .join("");
+  const presentTexts = bodyTextsInBody(bodyBlocks);
+  const bodyChunks = bodyPageChunks(bodyBlocks, false);
+  const bodyHtmlChunks = bodyChunks.map((chunk) =>
+    chunk.map((block) => bodyBlockHtml(block, importedImages, importedTables, presentTexts)).filter(Boolean).join(""),
+  );
+
+  const fichaText = cleanMojibakeText(
+    fields.fichaCatalografica?.trim() || "Ficha catalográfica elaborada pela Biblioteca Universitária da UFLA.",
+  );
+  const fichaPage = page(
+    unnumberedTitle("Ficha catalográfica") + splitParagraphs(fichaText).map(simpleParagraph).join(""),
+  );
 
   const resumo = page(
     unnumberedTitle("Resumo") +
@@ -1006,6 +1103,7 @@ function researchProjectPreview(input: DocxGenerationInput): string {
   };
   pushPre(page(coverHtml(fields), "preview-cover"));
   pushPre(page(titlePageHtml(fields), "preview-title-page"));
+  pushPre(fichaPage);
   pushPre(resumo);
   pushPre(abstract);
 
@@ -1026,10 +1124,13 @@ function researchProjectPreview(input: DocxGenerationInput): string {
     `<div class="preview-document" data-template="research-project" data-work-type="${fields.workType}" data-first-line-cm="${FIRST_LINE_CM}" data-long-quote-cm="${LONG_QUOTE_INDENT_CM}">`,
     page(coverHtml(fields), "preview-cover"),
     page(titlePageHtml(fields), "preview-title-page"),
+    fichaPage,
     resumo,
     abstract,
     summary,
-    page(pageNumberHeader(1) + bodyHtml, "preview-body-flow"),
+    ...bodyHtmlChunks.map((chunkHtml, chunkIndex) =>
+      page(pageNumberHeader(1 + chunkIndex) + chunkHtml, "preview-body-flow"),
+    ),
     referencesBlock,
     `</div>`,
   ].join("\n");

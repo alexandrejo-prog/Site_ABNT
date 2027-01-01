@@ -7,7 +7,7 @@
  * projeto de pesquisa) com o exportador correspondente e roda o gate com o tipo
  * explicito. Escreve artifacts/ufla-compliance/gates-per-type.json.
  */
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import type { DocxLogoAsset } from "../../src/export-docx";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -128,7 +128,10 @@ export async function runPerTypeGates(options?: { only?: string[] }): Promise<Re
   for (const spec of specs) {
     const path = join(OUT_DIR, spec.filename);
     console.log(`\n=== Gate ${spec.label} (${spec.formatId}) ===`);
-    const gate = await runFullComplianceGate(path, undefined, spec.type);
+    const pdfPath = join(OUT_DIR, spec.filename.replace(/\.docx$/i, ".pdf"));
+    // Propaga o PDF renderizado quando existe; sem PDF o gate falha de forma
+    // explícita (ausência de validação física não é aprovada).
+    const gate = await runFullComplianceGate(path, existsSync(pdfPath) ? pdfPath : undefined, spec.type);
 
     // A7: mojibake zero por tipo — reimporta o DOCX gerado e conta linhas
     // corrompidas (mesma definição do DOCX de referência: Ã+alto ou U+FFFD).

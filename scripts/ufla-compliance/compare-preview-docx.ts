@@ -9,18 +9,21 @@
  *  4. Métricas de divergência: sobreposição de tokens (ambos os sentidos),
  *     diferença de número de páginas, best-match por página.
  *  5. Evidência visual (3 primeiras páginas): PNG do preview (Playwright
- *     chromium) e do PDF (@napi-rs/canvas), com diff (pixelmatch).
+ *     chromium) e do PDF (node-canvas), com diff (pixelmatch).
  *
  * Uso: npx tsx scripts/ufla-compliance/compare-preview-docx.ts
  * Saída: artifacts/ufla-compliance/preview-docx-diff.json + preview-diff/*.png.
- * Gate (por template): similaridade ≥ 0.65 E |Δpáginas| ≤ 3 (sem Word: skipped, passed).
+ * Gate (por template): similaridade ≥ 0.90 E |Δpáginas| = 0 (sem Word: skipped-no-word, NÃO aprovado).
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, dirname, basename } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
-import { createCanvas } from "@napi-rs/canvas";
+// Rasterização com node-canvas (`canvas`): backend esperado pelo NodeCanvasFactory
+// interno do pdfjs-dist. @napi-rs/canvas no mesmo processo que o pdfjs crashava
+// com access violation (0xC0000005) — conflito entre bibliotecas nativas.
+import { createCanvas, loadImage } from "canvas";
 import pixelmatch from "pixelmatch";
 import { createHash } from "node:crypto";
 import { buildPreviewHtml } from "../../src/preview-html.js";
@@ -35,6 +38,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..", "..");
 const OUT = join(ROOT, "artifacts", "ufla-compliance", "preview-diff");
 const PS_RENDER = join(__dirname, "render-docx-to-pdf.ps1");
+const SIMILARITY_MIN = 0.9;
+const PAGE_DELTA_MAX = 0;
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pathToFileURL(
   join(ROOT, "node_modules", "pdfjs-dist", "legacy", "build", "pdf.worker.mjs"),
@@ -147,7 +152,7 @@ async function rasterizePdfPage(pdfPath: string, pageNumber: number): Promise<{ 
   const canvas = createCanvas(Math.ceil(vp.width), Math.ceil(vp.height));
   const ctx = canvas.getContext("2d");
   await page.render({ canvasContext: ctx as unknown as CanvasRenderingContext2D, viewport: vp }).promise;
-  return { png: await canvas.encode("png"), width: canvas.width, height: canvas.height };
+  return { png: canvas.toBuffer("image/png"), width: canvas.width, height: canvas.height };
 }
 
 export async function runPreviewDocxCompare(): Promise<{ passed: boolean; failures: string[]; wordAvailable: boolean; result: Record<string, unknown> }> {
@@ -158,14 +163,17 @@ export async function runPreviewDocxCompare(): Promise<{ passed: boolean; failur
   const result: Record<string, unknown> = {
     wordAvailable,
     templates: {} as Record<string, unknown>,
-    overall: { similarityMin: 0.65, pageDeltaMax: 3, templates: TEMPLATES.length, passedTemplates: 0 },
+    overall: { similarityMin: SIMILARITY_MIN, pageDeltaMax: PAGE_DELTA_MAX, templates: TEMPLATES.length, passedTemplates: 0 },
   };
   const overall = result.overall as { passedTemplates: number; templates: number };
 
   if (!wordAvailable) {
+    const failure = "Word indisponível — comparação preview×DOCX não executada; gate NÃO aprovado (skipped-no-word).";
+    failures.push(failure);
     result.status = "skipped-no-word";
-    result.passed = true;
-    return { passed: true, failures, wordAvailable, result };
+    result.passed = false;
+    result.failures = failures;
+    return { passed: false, failures, wordAvailable, result };
   }
 
   let browser: import("playwright").Browser | null = null;
@@ -265,10 +273,10 @@ export async function runPreviewDocxCompare(): Promise<{ passed: boolean; failur
           const safeH = Math.max(20, Math.min(th, 600));
           const d1 = createCanvas(tw, safeH);
           const c1 = d1.getContext("2d");
-          c1.drawImage(await (await import("@napi-rs/canvas")).loadImage(pdfShot.png), 0, 0, tw, safeH);
+          c1.drawImage(await loadImage(pdfShot.png), 0, 0, tw, safeH);
           const d2 = createCanvas(tw, safeH);
           const c2 = d2.getContext("2d");
-          c2.drawImage(await (await import("@napi-rs/canvas")).loadImage(prevShot), 0, 0, tw, safeH);
+          c2.drawImage(await loadImage(prevShot), 0, 0, tw, safeH);
           const diffCanvas = createCanvas(tw, safeH);
           const diffCtx = diffCanvas.getContext("2d");
           const diffPixels = diffCtx.createImageData(tw, safeH);
@@ -277,7 +285,7 @@ export async function runPreviewDocxCompare(): Promise<{ passed: boolean; failur
 
           writeFileSync(join(OUT, `${tpl.id}-page-${i + 1}-docx.png`), await pdfShot.png);
           writeFileSync(join(OUT, `${tpl.id}-page-${i + 1}-preview.png`), prevShot);
-          writeFileSync(join(OUT, `${tpl.id}-page-${i + 1}-diff.png`), await diffCanvas.encode("png"));
+          writeFileSync(join(OUT, `${tpl.id}-page-${i + 1}-diff.png`), diffCanvas.toBuffer("image/png"));
           screenshots.push({
             page: i + 1,
             docx: `preview-diff/${tpl.id}-page-${i + 1}-docx.png`,
@@ -288,13 +296,14 @@ export async function runPreviewDocxCompare(): Promise<{ passed: boolean; failur
         }
         entry.screenshots = screenshots;
 
-        // 6) Gate do template
-        const similarityOk = similarity >= 0.65;
-        const pageDeltaOk = pageDelta <= 3;
+        // 6) Gate do template — conformidade estrita: páginas idênticas e
+        // similaridade mínima de 0,90 (sem tolerância de 1–3 páginas).
+        const similarityOk = similarity >= SIMILARITY_MIN;
+        const pageDeltaOk = pageDelta <= PAGE_DELTA_MAX;
         entry.status = similarityOk && pageDeltaOk ? "passed" : "failed";
         entry.passed = similarityOk && pageDeltaOk;
-        if (!similarityOk) tplFailures.push(`${tpl.id}: similaridade ${similarity.toFixed(3)} < 0.65`);
-        if (!pageDeltaOk) tplFailures.push(`${tpl.id}: Δpáginas ${pageDelta} > 3 (preview ${previewPages.length} vs PDF ${pdfTexts.length})`);
+        if (!similarityOk) tplFailures.push(`${tpl.id}: similaridade ${similarity.toFixed(3)} < ${SIMILARITY_MIN}`);
+        if (!pageDeltaOk) tplFailures.push(`${tpl.id}: Δpáginas ${pageDelta} > ${PAGE_DELTA_MAX} (preview ${previewPages.length} vs PDF ${pdfTexts.length})`);
         if (entry.passed) overall.passedTemplates += 1;
         console.log(`${tpl.id}: ${entry.passed ? "passed" : "FAILED"} (sim ${similarity.toFixed(3)}, Δpágs ${pageDelta}, best-match médio ${(perPage.length ? perPage.reduce((s: number, p: { bestMatchOverlap: number }) => s + p.bestMatchOverlap, 0) / perPage.length : 0).toFixed(3)})`);
       } catch (err) {
@@ -302,6 +311,10 @@ export async function runPreviewDocxCompare(): Promise<{ passed: boolean; failur
         entry.status = "failed";
         entry.passed = false;
         entry.error = err instanceof Error ? err.message : String(err);
+        // Evidência de depuração: sem a pilha, falhas como
+        // "Cannot read properties of undefined (reading 'createCanvas')" eram
+        // impossíveis de rastrear até a linha exata.
+        entry.errorStack = err instanceof Error ? (err.stack ?? "").slice(0, 600) : undefined;
       }
       failures.push(...tplFailures);
       (result.templates as Record<string, unknown>)[tpl.id] = entry;
@@ -309,6 +322,7 @@ export async function runPreviewDocxCompare(): Promise<{ passed: boolean; failur
 
     result.status = failures.length === 0 ? "passed" : "failed";
     result.passed = failures.length === 0;
+    result.failures = failures;
   } finally {
     await browser?.close().catch(() => {});
   }

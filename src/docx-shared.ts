@@ -90,6 +90,8 @@ export function pageNumberHeader(): Header {
  * C8 — única cópia de referenceRunToTextRun: TextRun de referência ABNT.
  * Os exportadores passam a fonte/tamanho do seu tipo (UFLA ou CPG);
  * o padrão é o corpo UFLA (equivalente às cópias antigas de cada exportador).
+ * O destaque em negrito vem do normalizador de referências e respeita
+ * UFLA_RULES.references.highlight; o fluxo CPG zera bold nos próprios runs.
  */
 export function referenceRunToTextRun(
   referenceRun: ReferenceRun,
@@ -98,7 +100,7 @@ export function referenceRunToTextRun(
 ): TextRun {
   return new TextRun({
     text: cleanMojibakeText(referenceRun.text),
-    bold: referenceRun.bold,
+    bold: UFLA_RULES.references.highlight === "bold" ? referenceRun.bold : false,
     italics: referenceRun.italics,
     font,
     size,
@@ -128,9 +130,14 @@ export function dedupeReferences(normalized: NormalizedReference[]): NormalizedR
 
 /** Ordena referências alfabeticamente pela chave ABNT (getAuthorKey). */
 export function sortReferencesByAuthorKey(normalized: NormalizedReference[]): NormalizedReference[] {
-  return [...normalized].sort((a, b) =>
-    getAuthorKey(a).localeCompare(getAuthorKey(b), "pt-BR", { sensitivity: "base" }),
-  );
+  return [...normalized].sort((a, b) => {
+    const byKey = getAuthorKey(a).localeCompare(getAuthorKey(b), "pt-BR", { sensitivity: "base" });
+    if (byKey !== 0) return byKey;
+    // Desempate pelo texto completo: referências do mesmo autor também entram em
+    // ordem alfabética (Manual UFLA §5 / NBR 6033 — "as referências devem ser
+    // apresentadas em ordem alfabética").
+    return a.text.localeCompare(b.text, "pt-BR", { sensitivity: "base" });
+  });
 }
 
 export interface IbgeTableOptions {

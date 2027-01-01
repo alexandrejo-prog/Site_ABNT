@@ -218,6 +218,17 @@ try {
   Write-Control "repaginating" $wordPid
   try { $doc.Repaginate() } catch {}
 
+  # A atualização do sumário muda o próprio comprimento do TOC e desloca as
+  # páginas seguintes: após repaginar, atualiza o TOC uma segunda vez para que
+  # os números exibidos coincidam com as folhas reais (checker A5 —
+  # toc-page-consistency reprovara com 3 páginas de desvio numa passagem só).
+  if ($UpdateToc -and $doc.TablesOfContents.Count -gt 0) {
+    for ($i = 1; $i -le $doc.TablesOfContents.Count; $i++) {
+      try { $doc.TablesOfContents.Item($i).Update() | Out-Null } catch {}
+    }
+    try { $doc.Repaginate() } catch {}
+  }
+
   $pg = $doc.PageSetup
   $manifest.metrics = [ordered]@{
     paragraphs    = $doc.Paragraphs.Count

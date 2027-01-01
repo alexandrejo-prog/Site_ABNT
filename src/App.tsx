@@ -73,7 +73,8 @@ function buildLocalDraftPayload(fields: AcademicFields, editorText: string): Dra
   delete rest.workType;
   const stringFields: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(rest)) {
-    stringFields[key] = Array.isArray(value) ? value : String(value);
+    if (typeof value === "boolean" || Array.isArray(value)) stringFields[key] = value;
+    else stringFields[key] = String(value);
   }
   return {
     fields: stringFields,
@@ -81,6 +82,20 @@ function buildLocalDraftPayload(fields: AcademicFields, editorText: string): Dra
     workType: fields.workType,
     updatedAt: new Date().toISOString(),
   };
+}
+
+/** Restaura somente tipos válidos do schema (string, arrays de string e booleano articleBasedFormat). */
+function restoreDraftFields(payloadFields: Record<string, unknown> | undefined): Partial<AcademicFields> {
+  const restored: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(payloadFields ?? {})) {
+    if (key === "articleBasedFormat") {
+      if (typeof value === "boolean") restored[key] = value;
+      continue;
+    }
+    if (typeof value === "string") restored[key] = value;
+    else if (Array.isArray(value) && value.every((item) => typeof item === "string")) restored[key] = value;
+  }
+  return restored as Partial<AcademicFields>;
 }
 
 function namedDraftErrorMessage(kind: NamedDraftErrorKind): string {
@@ -101,7 +116,13 @@ function namedDraftErrorMessage(kind: NamedDraftErrorKind): string {
 }
 
 export default function App() {
-  const { fields, confidence, updateField, updateWorkType, replaceFields, resetFields } = useFormModel();
+  const { fields, confidence, updateField, updateWorkType, replaceFields, resetFields, setFields } = useFormModel();
+
+  /** Variante "dissertação por artigos" (Manual UFLA pág. 91): mesma estrutura da dissertação,
+   *  com validação estrutural dos artigos. Sem normalização por mudança de tipo. */
+  const handleArticleBasedFormatChange = useCallback((enabled: boolean) => {
+    setFields((current) => ({ ...current, articleBasedFormat: enabled }));
+  }, [setFields]);
   const { editorText, setEditorText, editorMode, setEditorMode, tiptapCommandSignal, runTiptapCommand, editorRef, lastAppliedEditorTextRef, editorContentVersionRef, isTiptapEditorEnabled, resetEditor } = useEditor();
   const { draftStatus, draftSaving, hasStoredDraft, handleClearDraft, restoredDraft, lastSavedAt, draftErrorKind } = useDraft(fields, editorText);
   const { errors, warnings, generateAnyway, setGenerateAnyway, runValidation, resetValidation } = useValidation();
@@ -166,7 +187,7 @@ export default function App() {
   const showWelcome = !welcomeDismissed && !hasDocumentContent;
 
   useEffect(() => installEditorScrollFix(), []);
-  useEffect(() => { if (restoredDraft) { replaceFieldsRef.current(restoredDraft.fields as any); if (restoredDraft.editorText) setEditorText(restoredDraft.editorText); } }, [restoredDraft, setEditorText]);
+  useEffect(() => { if (restoredDraft) { replaceFieldsRef.current(restoreDraftFields(restoredDraft.fields as Record<string, unknown>)); if (restoredDraft.editorText) setEditorText(restoredDraft.editorText); } }, [restoredDraft, setEditorText]);
   useEffect(() => { runValidation(fields, editorText, editorMode, Boolean(fichaCatalograficaImage)); }, [runValidation, fields, editorText, editorMode, fichaCatalograficaImage]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- carrega o índice de rascunhos locais na montagem (com migração idempotente do rascunho legado)
@@ -310,12 +331,8 @@ export default function App() {
       setDraftManagerError("Não foi possível carregar o rascunho.");
       return;
     }
-    const restored: Partial<AcademicFields> = {};
-    for (const [key, value] of Object.entries(draft.payload.fields ?? {})) {
-      if (typeof value === "string") (restored as any)[key] = value;
-      if (Array.isArray(value)) (restored as any)[key] = value;
-    }
-    if (draft.payload.workType) (restored as any).workType = draft.payload.workType;
+    const restored = restoreDraftFields(draft.payload.fields);
+    if (draft.payload.workType) (restored as unknown as Record<string, unknown>).workType = draft.payload.workType;
     latestRef.current.replaceFields(restored);
     latestRef.current.resetValidation();
     setGenerateAnyway(false);
@@ -565,7 +582,7 @@ export default function App() {
       <main id="main-content" className="workspace" tabIndex={-1} aria-busy={isGenerating}>
         <section className="metadata-pane" aria-label="Campos acadêmicos">
           <ImportBlock ref={importBlockRef} onImport={handleImport} onRemove={handleRemoveImport} onNewDocument={handleNewDocument} importedFileName={importedFileName} workType={fields.workType} />
-          <div className="work-type-section"><WorkTypeSelector value={fields.workType} onChange={updateWorkType} /></div>
+          <div className="work-type-section"><WorkTypeSelector value={fields.workType} onChange={updateWorkType} articleBasedFormat={fields.articleBasedFormat === true} onArticleBasedFormatChange={handleArticleBasedFormatChange} /></div>
           <MetadataFields fields={fields} confidence={confidence} updateField={updateField} assistedMode={assistedMode} setAssistedMode={setAssistedMode} handleBuildDraft={handleBuildDraft} confirmReplaceDraft={confirmReplaceDraft} setConfirmReplaceDraft={setConfirmReplaceDraft} fichaCatalograficaImage={fichaCatalograficaImage} onFichaCatalograficaImageChange={setFichaCatalograficaImage} onFichaCatalograficaImageRemove={() => setFichaCatalograficaImage(null)} />
         </section>
         <EditorSection editorMode={editorMode} setEditorMode={setEditorMode} isTiptapEditorEnabled={isTiptapEditorEnabled} editorRef={editorRef} handleEditorInput={handleEditorInput} runEditorAction={runEditorAction as (cmd: string, fn: () => void) => void} applyBlockStyle={applyBlockStyle} activeEditorText={activeEditorText} updateField={updateField} setEditorText={setEditorText} tiptapCommandSignal={tiptapCommandSignal} adherenceExpanded={adherenceExpanded} setAdherenceExpanded={setAdherenceExpanded} showWelcome={showWelcome} onWelcomeAction={handleWelcomeAction} />

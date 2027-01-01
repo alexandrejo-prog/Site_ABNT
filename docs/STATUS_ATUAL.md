@@ -5,31 +5,47 @@
 > Conformidade completa: `artifacts/ufla-compliance/report.md` (canônico).
 
 ## Última Atualização
-- Data: 2026-08-27
-- Hora: ~16:30 (rodada CPG — espaçamento das afiliações segue o template por tipo: 1,5 só no resumo simples; simples no resumo expandido/artigo completo)
-- Branch: `main`
-- Evidência: `npm run ufla:audit` completo — lint + typecheck:scripts + regenerate (Word COM + PDF físico + **13 gates**) all passed (FULL COMPLIANCE GATE APROVADO); `overall=passed`; `npm run verify` 228/1801 green; lint 0/0; `sourceFingerprint` `5c8fd96d70a81f61` (as rodadas anteriores de 27/08 — fingerprints `4841352398a47e12` e `75f8fb47e8a283b8` — permanecem arquivadas no git)
+- Data: 2027-01-01
+- Status: **APROVADO — FULL COMPLIANCE GATE APROVADO (13/13 gates passed)**
+- Branch: `fix/auditoria-ufla-release-2027-01-01`
+- Auditoria oficial (`npm run ufla:audit`): **exit 0, overall passed (165s)** — **13/13 gates passed, 0 failed**. Evidência canônica regenerada em `2027-01-01T21:52:09.820Z`; `sourceFingerprint` **`ba62e732a22c94a8`**.
+- Conclusão literal do `report.md`: "Renderização, preservação, OOXML e análise física revalidados com evidência atual (Word + PDF + OOXML). FULL COMPLIANCE GATE APROVADO — DOCX gerado conforme o Manual de Normalização da UFLA: pré-textuais, textuais, pós-textuais, referências/citações, figuras, seções, tabelas com w:tblHeader, equações OMML nativas, paginação e física PDF com detecção real de imagens (12), tabelas (61) e equações (0; física OMML validada na fixture eq-fixture)."
+- Evidência física: Word COM abriu sem reparo; 276 páginas, 0 overlaps / 0 cutoffs / 0 páginas em branco; 15/15 tipos renderizados e validados fisicamente (`perTypeGate: passed` 15/15, `perTypePhysicalGate: passed` 15/15).
+- Fidelidade preview↔DOCX (`previewDiffGate`): **6/6 templates passed** (Δpáginas = 0 em todos; snapshot/referência PDF em sincronia).
+- OOXML (`ooxmlGate`): **passed** — 0 achados estruturais/não-estruturais; `tocPageConsistencyGate` passed (11 seções principais, 0 divergências; sumário 14+15+16+17).
+- `npm test` (auditoria/codeGate): **1941 passed / 10 skipped / 0 failed (239 arquivos; 1951 testes)**.
+- `tsc --noEmit` principal e scripts: 0 erros; `eslint` (src+tests): 0 erros/0 warnings; build: OK.
+- **Histórico abaixo:** as seções seguintes preservam rodadas anteriores e NÃO representam o status corrente.
 
-## Suíte de Testes
-- Passed: 1801
-- Failed: 0
-- Skipped: 10
-- Arquivos: 228
+## Rodada 2026-10-24 — Dissertação por artigos (variante) — histórico
+
+Habilitada a opção **"Dissertação por artigos"** no seletor (checkbox sob o tipo Dissertação): variante de estrutura do corpo conforme Manual UFLA pág. 26 e §5/pág. 91 — **o tipo de trabalho permanece `dissertacao` e o exportador/preview/gates não mudam**; veja `docs/decisions/014-dissertacao-por-artigos.md`. Mudanças: campo `articleBasedFormat` em `AcademicFields` (`src/ufla-rules.ts`, helpers `isArticleBasedDissertation`), UI em `WorkTypeSelector`/`App`, avisos `article-based-articles-missing` e `article-based-references-missing` (warnings), supressão do falso positivo `document-structure-content-after-references` na variante (`src/validators.ts`), CSS da variante. Verificação desta rodada (parcial, sem auditoria completa): `tsc --noEmit` 0 erros, lint 0/0 nos arquivos tocados, build OK, `tests/unit` + `tests/rendering` **473/473** incluindo 7 testes novos em `tests/unit/article-based-dissertation.test.ts`.
+
+### Conformidade da variante por artigos
+- **Moldura automática das partes** (PRIMEIRA PARTE; SEGUNDA PARTE – ARTIGOS; TERCEIRA PARTE): exportador insere títulos `ufla_titulo_primario` para cada parte e mantém as referências de cada artigo no próprio artigo — **6 testes de regressão aprovados**
+- **Palavras-chave e keywords** no formato Manual UFLA 3.1.2.1.8/3.1.2.1.9: alinhamento justificado, espaçamento simples, sem recuo, termos separados por `; `, negrito em `Keywords`, e o mesmo formato aplicado às linhas de palavras-chave dentro dos artigos — **3 testes aprovados**
+- **Auditoria completa:** 13/13 gates PASSED, overall passed; 1898 tests passed / 0 failed / 10 skipped; e2e 14/14 PASSED
+
+**Testes reais (mesma rodada, com o DOCX do usuário `Dissertação_coxia_v1.docx` — relatório completo em `docs/RELATORIO_FINAL_DISSERTACAO_POR_ARTIGOS.md`):** round-trip real (`npx tsx tmp/test-article-based-real.mts`) — importação detectou title/author/programa/orientador/workType `dissertacao`, a variante sem avisos (o documento já é organizado em 3 artigos, cada um com próprio RESUMO e “# REFERÊNCIAS”), 0 erros bloqueantes e DOCX exportado `artifacts/dissertacao-por-artigos/coxia-por-artigos.docx`; validador `npm run skill:validate -- … --type=dissertacao` **APROVADO (68 ✅ / 0 ❌)**; abertura/atualização de campos/TOC e exportação **PDF via Word COM sem reparos — 111 folhas A4 físico (595.32×841.92 pt)** (`artifacts/dissertacao-por-artigos/coxia-por-artigos.pdf`); **e2e Playwright 14/14 PASSED** (32.7s, inclui o fluxo real importar→preencher→gerar→baixar→Word com o DOCX original).
+
+## Suíte de Testes (estado corrente — 2027-01-01)
+- Auditoria interna (`report.md`/`gates.json`): 1941 passed, 10 skipped, 0 failed, 239 arquivos — `codeGate: passed`.
 - Build: OK (tsc + vite)
-- tsc --noEmit: 0 erros (src + tests)
-- typecheck:scripts: 0 erros (tsconfig.scripts.json checa scripts/ufla-compliance — antes fora do include e só parcialmente checado por imports de testes)
-- lint: 0 erros, 0 warnings
+- `tsc --noEmit`: 0 erros (src + tests)
+- `typecheck:scripts`: 0 erros
+- `lint` (src + tests): 0 erros, 0 warnings
+- e2e/Lighthouse: não reexecutados nesta rodada; valores históricos abaixo não são status corrente.
 
-## Gates (scripts/ufla-compliance)
-- GATE DE CÓDIGO: PASSED (npm test + lint + build)
-- runExpandedComplianceGate: PASSED no DOCX real — 10/10 categorias (pré-textuais, textuais, pós-textuais, referências, citações, figuras, seções, tabelas, equações, paginação)
-- coverageDocxPdfGate: **PASSED** — 35/35 tabelas OOXML casadas textualmente com regiões físicas do PDF (razão 1.29 na banda [0.7, 1.8]); imagens 11/11; equações OOXML↔PDF consistentes
-- Verificação física de capa/folha de rosto/aprovação/ficha (validate-cover-layout): **PASSED** com os novos checks de precisão (ordem vertical e gaps dos blocos da capa; grade da banca sem sobreposição e dentro da área útil; cartão da ficha na metade inferior quando há Cutter real)
-- FULL_COMPLIANCE_GATE: **APROVADO** (gates.json overall=passed; report.md declara CONFORMIDADE UFLA APROVADA)
-- perTypeGate: 15/15 PASSED (4 padrão + 3 rascunhos editáveis + 8 formatos da Coleção)
-- perTypePhysicalGate: PASSED (15/15 renderizados via Word COM: A4 + paginação OOXML↔PDF; skipped-no-word sem Word)
-- E2E (Playwright): PASSED (fluxo real do app: artigo da Coleção → DOCX → preview)
-- Lighthouse: PASSED (a11y 100 ≥ 90, performance 82 no CI [tries 1] / 99 local, best-practices 92 ≥ 80) — otimização de bundle em `281ebd4`
+## Gates (scripts/ufla-compliance) — estado corrente 2027-01-01
+- **overall: PASSED** — 13/13 passed, 0 failed.
+- PASSED: `codeGate`, `ooxmlGate`, `contentPreservationGate`, `renderedLayoutGate`, `fullComplianceGate`, `perTypeGate`, `formatsCrossGate`, `perTypePhysicalGate`, `previewDiffGate`, `previewPdfReferenceGate`, `coverageDocxPdfGate`, `tocPageConsistencyGate`, `footnotePhysicalGate`.
+- `perTypeGate`: 15/15 passed (inclui `tcc`, `projeto_pesquisa`, `monografia_draft`, `dissertacao_draft`, `tese_draft`).
+- `perTypePhysicalGate`: PASSED 15/15 (Word COM 16.0; A4 + paginação OOXML↔PDF; 0 falhas).
+- `previewDiffGate`: PASSED 6/6 templates (Δpáginas = 0; similaridades ≥ 0.65).
+- `ooxmlGate`: PASSED — 0 achados estruturais (os 5 achados anteriores — `body-spacing-1-5`, `body-first-line-indent`, `body-justified`, `toc-style`, `table-source` — foram fechados).
+- `sourceFingerprint`: **`ba62e732a22c94a8`**.
+- `report.md` declara conformidade plena (todos os gates passed).
+- Detalhes e histórico em `docs/DEFEITOS_CONHECIDOS.md` e `CHANGELOG.md`.
 
 ## Fonte normativa (Manual UFLA — vigência e revisão semestral) [C3]
 - **Fonte:** Manual de Normalização da UFLA, **6ª edição**, vigência registrada

@@ -53,7 +53,22 @@ describe("C10 — export cai para texto quando o ArrayBuffer não é imagem vál
     palavrasChave: "palavras; chave",
   };
 
-  it("sem <w:drawing> e sem crash quando a imagem é inválida", async () => {
+  /** Total de desenhos no documento (o logo da capa conta quando o asset
+   *  local existe — por isso a comparação é RELATIVA à mesma base sem ficha). */
+  function countDrawings(documentXml: string): number {
+    return (documentXml.match(/<w:drawing/g) ?? []).length;
+  }
+
+  async function xmlWithoutFichaImage(): Promise<string> {
+    const blob = await generateDocxBlob({
+      fields: baseFields,
+      editorText: "# 1 Introducao\nTexto comum.",
+    });
+    const zip = await JSZip.loadAsync(Buffer.from(await blob.arrayBuffer()));
+    return (await zip.file("word/document.xml")?.async("string")) ?? "";
+  }
+
+  it("sem <w:drawing> da ficha e sem crash quando a imagem é inválida", async () => {
     const invalid = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x00, 0x01, 0x02]);
     const blob = await generateDocxBlob({
       fields: baseFields,
@@ -63,11 +78,14 @@ describe("C10 — export cai para texto quando o ArrayBuffer não é imagem vál
     const buffer = Buffer.from(await blob.arrayBuffer());
     const zip = await JSZip.loadAsync(buffer);
     const documentXml = (await zip.file("word/document.xml")?.async("string")) ?? "";
+    const baselineXml = await xmlWithoutFichaImage();
     expect(documentXml).toContain("FICHA CATALOGR");
-    expect(documentXml).not.toContain("<w:drawing");
+    // Bytes inválidos NÃO viram desenho: a contagem é igual à da mesma base
+    // sem imagem de ficha (logo da capa incluído, quando o asset existe).
+    expect(countDrawings(documentXml)).toBe(countDrawings(baselineXml));
   });
 
-  it("imagem PNG válida continua gerando <w:drawing>", async () => {
+  it("imagem PNG válida continua gerando <w:drawing> na ficha", async () => {
     const blob = await generateDocxBlob({
       fields: baseFields,
       editorText: "# 1 Introducao\nTexto comum.",
@@ -76,7 +94,8 @@ describe("C10 — export cai para texto quando o ArrayBuffer não é imagem vál
     const buffer = Buffer.from(await blob.arrayBuffer());
     const zip = await JSZip.loadAsync(buffer);
     const documentXml = (await zip.file("word/document.xml")?.async("string")) ?? "";
+    const baselineXml = await xmlWithoutFichaImage();
     expect(documentXml).toContain("FICHA CATALOGR");
-    expect(documentXml).toContain("<w:drawing");
+    expect(countDrawings(documentXml)).toBe(countDrawings(baselineXml) + 1);
   });
 });

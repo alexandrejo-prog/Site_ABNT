@@ -62,7 +62,15 @@ export function visibleField(key: string, workType: string): boolean {
   if (IMPACT_KEYS.includes(key)) return false;
   if (key === "englishTitle") return workType === "dissertacao" || workType === "tese";
   if (workType === "artigo") return !HIDDEN_PRETEXTUAL.includes(key);
-  if (isCpgWork(workType as any)) return ![...HIDDEN_PRETEXTUAL, "workNature", "anexos", "apendices"].includes(key);
+  if (isCpgWork(workType as any)) {
+    const hidden = [...HIDDEN_PRETEXTUAL, "workNature", "anexos", "apendices"];
+    // Resumo CPG (1 página) não tem corpo: oculta os campos de seção para
+    // alinhar o formulário ao template e evitar conteúdo descartado.
+    if (workType === "resumo_cpg") {
+      hidden.push("introducao", "conclusao", "conclusaoProvisoria", "corpusDados", "contextoInstitucional", "contribuicoesImpactos");
+    }
+    return !hidden.includes(key);
+  }
   return true;
 }
 

@@ -47,8 +47,19 @@ for (const [alias, type] of WORK_TYPE_ALIASES) {
 export function normalizeWorkType(value: string | null | undefined): WorkTypeValue {
   if (!value) return "";
 
-  const normalized = WORK_TYPE_BY_NORMALIZED.get(foldWorkType(value));
-  return normalized ?? "";
+  const folded = foldWorkType(value);
+  const normalized = WORK_TYPE_BY_NORMALIZED.get(folded);
+  if (normalized) return normalized;
+
+  // Rótulos livres do usuário (ex.: "Relatório de Qualificação (Mestrado)",
+  // "Relatório de Qualificação de Doutorado"): o relatório de qualificação
+  // segue a formatação da dissertação/tese e recebe o tipo correspondente ao
+  // grau informado (padrão: mestrado/dissertação).
+  if (folded.includes("relatorio de qualificacao")) {
+    return folded.includes("doutorado") || folded.includes("doutor") ? "tese" : "dissertacao";
+  }
+
+  return "";
 }
 
 export function resolveActiveWorkType(...candidates: Array<string | null | undefined>): WorkTypeValue {

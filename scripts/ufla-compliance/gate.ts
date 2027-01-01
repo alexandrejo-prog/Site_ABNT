@@ -39,8 +39,70 @@ type ValidatorResult = Array<{
   suggestion?: string;
 }>;
 
-function checkFooters(): GateResult {
-  return { name: 'UFLA-044 (rodapés)', passed: true, errors: [], warnings: [] };
+async function checkFooters(docxPath: string): Promise<GateResult> {
+  try {
+    const buffer = fs.readFileSync(docxPath);
+    const zip = await JSZip.loadAsync(buffer);
+    const documentXml = (await zip.file("word/document.xml")?.async("string")) ?? "";
+    const footnotesXml = (await zip.file("word/footnotes.xml")?.async("string")) ?? "";
+    const footerNames = Object.keys(zip.files).filter((name) => /^word\/footer\d+\.xml$/.test(name));
+    const footerXmls = await Promise.all(
+      footerNames.map(async (name) => (await zip.file(name)?.async("string")) ?? ""),
+    );
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    // UFLA-FOOTER-001/002: toda chamada de nota no corpo precisa de definição
+    // real e não vazia em word/footnotes.xml.
+    const refIds = [
+      ...new Set(
+        [...documentXml.matchAll(/<w:footnoteReference\b[^>]*w:id="(\d+)"/g)].map((m) => m[1]),
+      ),
+    ];
+    if (refIds.length > 0) {
+      if (!footnotesXml) {
+        errors.push(`${refIds.length} referência(s) de nota de rodapé no corpo, mas word/footnotes.xml está ausente.`);
+      } else {
+        const defs = new Map<string, string>();
+        for (const m of footnotesXml.matchAll(/<w:footnote\b[^>]*w:id="([^"]+)"[^>]*>([\s\S]*?)<\/w:footnote>/g)) {
+          defs.set(m[1], m[2]);
+        }
+        const missingDefs = refIds.filter((id) => !defs.has(id));
+        if (missingDefs.length > 0) {
+          errors.push(`Referência(s) de nota de rodapé sem definição em footnotes.xml: ${missingDefs.join(", ")}.`);
+        }
+        const emptyDefs = refIds.filter((id) => {
+          const def = defs.get(id);
+          if (!def) return false;
+          const text = [...def.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]).join("").trim();
+          return text.length === 0 && !/<w:drawing\b|<w:object\b/.test(def);
+        });
+        if (emptyDefs.length > 0) {
+          errors.push(`Definição(ões) de nota de rodapé vazia(s) em footnotes.xml: ${emptyDefs.join(", ")}.`);
+        }
+      }
+    } else {
+      warnings.push("Documento sem notas de rodapé — conteúdo de notas não aplicável.");
+    }
+
+    // Manual UFLA 4.5: paginação no cabeçalho superior direito, nunca no rodapé.
+    const footersWithPage = footerNames.filter((_, index) => {
+      const xml = footerXmls[index] ?? "";
+      return /<w:instrText\b[^>]*>\s*PAGE\b/i.test(xml) || /<w:fldSimple\b[^>]*w:instr="[^"]*\bPAGE\b/i.test(xml);
+    });
+    if (footersWithPage.length > 0) {
+      errors.push(`Campo PAGE encontrado no rodapé (${footersWithPage.join(", ")}); a numeração deve ficar no cabeçalho superior direito.`);
+    }
+
+    return { name: 'UFLA-044 (rodapés)', passed: errors.length === 0, errors, warnings };
+  } catch (err) {
+    return {
+      name: 'UFLA-044 (rodapés)',
+      passed: false,
+      errors: [`Falha ao verificar rodapés/notas: ${err instanceof Error ? err.message : String(err)}`],
+      warnings: [],
+    };
+  }
 }
 
 function validatorGaps(results: ValidatorResult, section: string): AuditGap[] {
@@ -203,6 +265,19 @@ function checkPdfPhysical(pdfPath: string): GateResult {
   if (!fs.existsSync(pdfPath)) {
     return { name: 'Físico PDF', passed: false, errors: [`PDF não encontrado: ${pdfPath}`], warnings: [] };
   }
+  try {
+    const buffer = fs.readFileSync(pdfPath);
+    if (buffer.length < 5 || buffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
+      return { name: 'Físico PDF', passed: false, errors: [`PDF inválido (assinatura %PDF ausente): ${pdfPath}`], warnings: [] };
+    }
+  } catch (err) {
+    return {
+      name: 'Físico PDF',
+      passed: false,
+      errors: [`Falha ao ler PDF: ${err instanceof Error ? err.message : String(err)}`],
+      warnings: [],
+    };
+  }
   return { name: 'Físico PDF', passed: true, errors: [], warnings: [] };
 }
 
@@ -228,11 +303,34 @@ export async function runExpandedComplianceGate(
     checkTables(docxPath),
   ]);
 
-  const footersResult = checkFooters();
+  const documentTypeValue = documentType ?? "dissertacao";
+  const footersResult = await checkFooters(docxPath);
   const paginationResult = await checkPaginationGate(docxPath, pdfPath, documentType);
   const equationsResult = await checkEquations(docxPath);
-  const pdfPhysicalResult = pdfPath ? checkPdfPhysical(pdfPath) : { name: 'Físico PDF', passed: true, errors: [], warnings: [] };
-  const coverLayoutResult = pdfPath ? await validateCoverLayout(pdfPath) : { name: 'Capa/folha de rosto (layout físico)', passed: true, errors: [], warnings: [] };
+  const pdfPhysicalResult = pdfPath
+    ? checkPdfPhysical(pdfPath)
+    : {
+        name: 'Físico PDF',
+        passed: false,
+        errors: ['PDF não fornecido — validação física não executada; conformidade plena não pode ser aprovada.'],
+        warnings: [],
+      };
+  const requiresCoverLayout = !['artigo', 'resumo_cpg', 'resumo_expandido_cpg', 'artigo_completo_cpg'].includes(documentTypeValue);
+  const coverLayoutResult = !requiresCoverLayout
+    ? {
+        name: 'Capa/folha de rosto (layout físico)',
+        passed: true,
+        errors: [],
+        warnings: ['Tipo sem capa/folha de rosto: layout físico de capa não aplicável.'],
+      }
+    : pdfPath
+      ? await validateCoverLayout(pdfPath)
+      : {
+          name: 'Capa/folha de rosto (layout físico)',
+          passed: false,
+          errors: ['PDF não fornecido — layout físico da capa/folha de rosto não validado.'],
+          warnings: [],
+        };
 
   const allGaps: AuditGap[] = [
     ...pretextual.gaps,
@@ -254,6 +352,34 @@ export async function runExpandedComplianceGate(
       severity: 'major' as const,
       description: e,
       suggestion: 'Adicionar w:tblHeader nas tabelas com cabeçalho semântico.',
+    })),
+    ...footersResult.errors.map((e) => ({
+      section: 'rodapés',
+      rule: 'UFLA-044 (rodapés)',
+      severity: 'major' as const,
+      description: e,
+      suggestion: 'Preservar notas em word/footnotes.xml e manter a paginação no cabeçalho.',
+    })),
+    ...paginationResult.errors.map((e) => ({
+      section: 'paginacao',
+      rule: 'UFLA-AMBIGUOUS-1 (paginação)',
+      severity: 'major' as const,
+      description: e,
+      suggestion: 'Corrigir a numeração contínua (DECISION-010) e revalidar OOXML/PDF.',
+    })),
+    ...equationsResult.errors.map((e) => ({
+      section: 'equacoes',
+      rule: 'UFLA-023 (equações)',
+      severity: 'major' as const,
+      description: e,
+      suggestion: 'Revisar as equações OMML e sua formatação.',
+    })),
+    ...pdfPhysicalResult.errors.map((e) => ({
+      section: 'físico PDF',
+      rule: 'Físico PDF',
+      severity: 'major' as const,
+      description: e,
+      suggestion: 'Gerar o PDF renderizado pelo Word e executar a validação física.',
     })),
     ...coverLayoutResult.errors.map((e) => ({
       section: 'layout físico capa/folha de rosto',
@@ -284,9 +410,12 @@ export async function runExpandedComplianceGate(
   };
 
   const criticalGaps = allGaps.filter((g) => g.severity === 'critical').length;
-  const passed = criticalGaps === 0;
+  const majorGaps = allGaps.filter((g) => g.severity === 'major').length;
+  // Critical E major reprovam: falhas de layout físico/PDF, paginação, notas e
+  // tabelas não podem ser rebaixadas a partir de um score parcial.
+  const passed = criticalGaps === 0 && majorGaps === 0;
   const score = allGaps.length === 0 ? 100 : Math.max(0, 100 - allGaps.length * 10);
-  const compliant = passed && score >= 90;
+  const compliant = passed && allGaps.length === 0;
 
   const result: ExpandedAuditResult = {
     documentType: (documentType ?? 'dissertacao') as WorkType,
@@ -330,8 +459,10 @@ export async function runFullComplianceGate(
     { name: 'Figuras', passed: expanded.technical.figures, errors: expanded.gaps.filter(g => g.section === 'figuras').map(g => g.description), warnings: [] },
     { name: 'Seções', passed: expanded.technical.sections, errors: expanded.gaps.filter(g => g.section === 'seções').map(g => g.description), warnings: [] },
     { name: 'Tabelas', passed: expanded.technical.tables, errors: expanded.gaps.filter(g => g.section === 'tabelas').map(g => g.description), warnings: [] },
-    { name: 'Equações', passed: expanded.technical.equations, errors: expanded.gaps.filter(g => g.section === 'OMML').map(g => g.description), warnings: [] },
+    { name: 'Equações', passed: expanded.technical.equations, errors: expanded.gaps.filter(g => g.section === 'OMML' || g.section === 'equacoes').map(g => g.description), warnings: [] },
+    { name: 'Rodapés/notas', passed: expanded.technical.footers, errors: expanded.gaps.filter(g => g.section === 'rodapés').map(g => g.description), warnings: [] },
     { name: 'Paginação', passed: expanded.technical.pagination, errors: expanded.gaps.filter(g => g.section === 'paginacao').map(g => g.description), warnings: [] },
+    { name: 'Físico PDF', passed: expanded.technical.pdfPhysical, errors: expanded.gaps.filter(g => g.section === 'físico PDF').map(g => g.description), warnings: [] },
     { name: 'Layout físico (capa/folha de rosto)', passed: expanded.technical.coverLayout, errors: expanded.gaps.filter(g => g.section === 'layout físico capa/folha de rosto').map(g => g.description), warnings: [] },
   ];
 

@@ -128,6 +128,16 @@ function paragraphText(paragraphXml: string): string {
     .join("");
 }
 
+function runsIn(paragraphXml: string): { text: string; bold: boolean; italics: boolean }[] {
+  return [...paragraphXml.matchAll(/<w:r\b[\s\S]*?<\/w:r>/g)].map((match) => {
+    const runXml = match[0];
+    const text = [...runXml.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)]
+      .map((item) => item[1])
+      .join("");
+    return { text, bold: hasPositiveBold(runXml), italics: hasPositiveItalics(runXml) };
+  });
+}
+
 function paragraphXmlContainingStyle(documentXml: string, text: string, styleId: string): string {
   const paragraph = paragraphsIn(documentXml).find(
     (item) => item.includes(text) && item.includes(`w:val="${styleId}"`),
@@ -181,6 +191,10 @@ function styleXmlById(stylesXml: string, styleId: string): string {
 
 function hasPositiveBold(xml: string): boolean {
   return /<w:b\s*\/?>|<w:b\b(?=[^>]*w:val="(?:1|true|on)")/.test(xml);
+}
+
+function hasPositiveItalics(xml: string): boolean {
+  return /<w:i\s*\/?>|<w:i\b(?=[^>]*w:val="(?:1|true|on)")/.test(xml);
 }
 
 function expectNoGraduateOnlyElements(documentXml: string): void {
@@ -265,6 +279,25 @@ describe("DOCX export", () => {
     expect(documentXml).not.toContain("suporte inicial no sistema");
     expect(documentXml).not.toContain("Trabalho acadêmico apresentado à Universidade Federal de Lavras");
     expect(documentXml).toContain("Resumo do trabalho.");
+  });
+
+  it("sorts article references by ABNT author key with compound surnames/particles", async () => {
+    const documentXml = await generatedArticleXml("# Introducao\nTexto do artigo.", {
+      ...articleFields,
+      referencias: [
+        "SILVA, João. Obra A. Lavras: UFLA, 2024.",
+        "DE SOUZA, Maria. Obra B. Lavras: UFLA, 2024.",
+        "D'ÁVILA, Ana. Obra C. Lavras: UFLA, 2024.",
+        "DA COSTA, Lia. Obra D. Lavras: UFLA, 2024.",
+      ].join("\n"),
+    });
+    const text = paragraphsIn(documentXml).map(paragraphText).join("\n");
+    const positions = ["ÁVILA, Ana", "DA COSTA, Lia", "DE SOUZA, Maria", "SILVA, João"].map((author) =>
+      text.indexOf(author),
+    );
+
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
   });
 
   it("generates simple article without graduate pre-textual structure", async () => {
@@ -510,6 +543,35 @@ describe("DOCX export", () => {
     expect(hasPositiveBold(heading3Style)).toBe(false);
   });
 
+  it("keeps TOC2 without bold and ufla_natureza with official left indent", async () => {
+    const stylesXml = await generatedStylesXml("# 1 Introducao\nTexto comum.");
+    const toc1 = styleXmlById(stylesXml, "TOC1");
+    const toc2 = styleXmlById(stylesXml, "TOC2");
+    const natureza = styleXmlById(stylesXml, "ufla_natureza");
+
+    expect(hasPositiveBold(toc1)).toBe(true);
+    expect(hasPositiveBold(toc2)).toBe(false);
+    expect(natureza).toMatch(/<w:ind\b[^>]*w:left="5388"/);
+  });
+
+  it("keeps A-05/B-01 touched files free of known mojibake markers", () => {
+    const markers = [
+      "\u00c3\u00a1",
+      "\u00c3\u00a7",
+      "\u00c3\u00a3",
+      "\u00c3\u00a9",
+      "\u00c3\u00aa",
+      "\u00c3\u00b3",
+      "\u00c3\u00ba",
+      "\u00e2\u20ac\u201c",
+      "\u00e2\u20ac\u201d",
+    ];
+    for (const file of ["academic-production-types.ts", "word-structure-extractor.ts", "field-detector.ts"]) {
+      const source = readFileSync(new URL(`../../src/${file}`, import.meta.url), "utf8");
+      for (const marker of markers) expect(source).not.toContain(marker);
+    }
+  });
+
   it("keeps edited files free of known mojibake markers", () => {
     const source = readFileSync(new URL("../../src/export-docx.ts", import.meta.url), "utf8");
     const markers = [
@@ -585,7 +647,9 @@ describe("DOCX export", () => {
     for (const caption of [figure, chart, table]) {
       expect(caption).toContain('w:jc w:val="center"');
       expect(caption).toContain('w:sz w:val="24"');
-      expect(caption).toMatch(/<w:b\s*\/?>|w:b w:val="1"/);
+      const captionRuns = runsIn(caption).filter((run) => run.text.trim().length > 0);
+      expect(captionRuns.length).toBeGreaterThan(0);
+      expect(captionRuns.every((run) => run.bold)).toBe(true);
       expectNoHeadingStyle(caption);
     }
   });
@@ -622,6 +686,32 @@ describe("DOCX export", () => {
     expect(authors).toMatch(/<w:b\s*\/?>|w:b w:val="1"/);
     expect(affiliation).toContain('w:sz w:val="24"');
     expect(affiliation).not.toMatch(/<w:b\s*\/?>|w:b w:val="1"/);
+  });
+
+  it("UFLA references bold only the work title and keep et al. italic (item 22.7)", async () => {
+    const documentXml = await generatedXml("# 1 Introducao\nTexto comum.", {
+      ...fields,
+      referencias: [
+        "AULER, Gilberto. História do Brasil: uma abordagem crítica. 5. ed. São Paulo: Editora Ática, 2018.",
+        "SILVA, João et al. A mineração no Brasil colonial. 2. ed. São Paulo: Editora Universidade, 2020.",
+      ].join("\n"),
+    });
+
+    const auler = paragraphXmlContaining(documentXml, "AULER, Gilberto");
+    const aulerTitle = runsIn(auler).find((run) => run.text.includes("História do Brasil"));
+    expect(aulerTitle?.bold).toBe(true);
+    expect(aulerTitle?.italics).toBe(false);
+
+    const silva = paragraphsIn(documentXml).find((item) => paragraphText(item).includes("SILVA, João et al.")) ?? "";
+    expect(silva).toBeTruthy();
+    const etAl = runsIn(silva).find((run) => /^et al\.$/i.test(run.text.trim()));
+    expect(etAl, 'run específico "et al." deve existir na referência').toBeTruthy();
+    expect(etAl?.italics).toBe(true);
+    expect(etAl?.bold).toBe(false);
+
+    const silvaTitle = runsIn(silva).find((run) => run.text.includes("A mineração no Brasil colonial"));
+    expect(silvaTitle?.bold).toBe(true);
+    expect(silvaTitle?.italics).toBe(false);
   });
 
   it("CPG references are not bold (template exigencia) but keep italics", async () => {

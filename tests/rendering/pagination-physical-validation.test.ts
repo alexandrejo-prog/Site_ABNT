@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { join } from "node:path";
 import { writeFileSync, mkdtempSync } from "node:fs";
+import JSZip from "jszip";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { describeWithArtifacts } from "../test-utils/artifact-guard";
@@ -27,13 +28,13 @@ describeWithArtifacts(
     const docx = join(root, "artifacts", "ufla-compliance", "normalized-dissertacao.docx");
     const pdf = join(root, "artifacts", "ufla-compliance", "rendered", "normalized-dissertacao.pdf");
 
-    it("dissertação: declaração OOXML coincide com o que o Word renderizou (pgNumType start=13 ↔ folha 18 = 13)", async () => {
+    it("dissertação: declaração OOXML coincide com o que o Word renderizou (pgNumType start=18 ↔ folha 18 = 18)", async () => {
       const r = await validatePagination(docx, pdf, "dissertacao");
       expect(r.isValid).toBe(true);
       expect(r.errors).toEqual([]);
-      expect(r.declaredStart).toBe(13);
+      expect(r.declaredStart).toBe(18);
       expect(r.firstVisiblePage).toBe(18);
-      expect(r.firstVisibleValue).toBe(13);
+      expect(r.firstVisibleValue).toBe(18);
       expect(r.totalPages).toBeGreaterThan(100);
       expect(r.preTextualPages).toBe(17);
     });
@@ -100,5 +101,26 @@ describe("ooxml: regra de paginação por tipo (DECISION-010)", () => {
     const r = await validatePagination(path, undefined, "dissertacao");
     expect(r.isValid).toBe(false);
     expect(r.errors.some((e) => e.includes("reinicia a numeração em 1"))).toBe(true);
+  });
+
+  it("seção textual em paisagem sem headerReference próprio não é classificada como pré-textual", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ufla-pag-sect-"));
+    const path = join(dir, "doc.docx");
+    const zip = new JSZip();
+    zip.file(
+      "word/document.xml",
+      `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <w:body>
+    <w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rId1"/><w:pgNumType w:start="1"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr></w:p>
+    <w:p><w:pPr><w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/></w:sectPr></w:pPr></w:p>
+  </w:body>
+</w:document>`,
+    );
+    writeFileSync(path, Buffer.from(await zip.generateAsync({ type: "nodebuffer" })));
+    const r = await validatePagination(path, undefined, "dissertacao");
+    // A seção paisagem herda o cabeçalho da seção textual anterior; não é
+    // pré-textual e não pode disparar o erro artificial de reinício em 1.
+    expect(r.errors.some((e) => e.includes("reinicia a numeração em 1"))).toBe(false);
   });
 });

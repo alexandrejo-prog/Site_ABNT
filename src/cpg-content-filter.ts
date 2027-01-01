@@ -163,7 +163,9 @@ export function splitCpgReferences(blocks: EditorBlock[]): CpgReferenceSplit {
 
   if (sectionIndex === -1) {
     return {
-      bodyBlocks: blocks.filter((block) => block.type !== "reference" && block.type !== "importedImage"),
+      // Marcadores de imagem importada são MANTIDOS no corpo: o exportador CPG
+      // os renderiza (legenda acima + imagem centralizada + fonte abaixo).
+      bodyBlocks: blocks.filter((block) => block.type !== "reference"),
       references: blocks.filter((block) => block.type === "reference").map((block) => block.text),
     };
   }
@@ -172,7 +174,7 @@ export function splitCpgReferences(blocks: EditorBlock[]): CpgReferenceSplit {
   return {
     bodyBlocks: blocks
       .slice(0, sectionIndex)
-      .filter((block) => block.type !== "reference" && block.type !== "importedImage"),
+      .filter((block) => block.type !== "reference"),
     referenceTitle: cleanMojibakeText(titleBlock.text).trim(),
     references: [
       ...blocks

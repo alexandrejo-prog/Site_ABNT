@@ -107,12 +107,20 @@ describe("regressao DOCX-real (checklist v3 - C.1/C.2/C.3/C.5/C.7)", () => {
     expect(analysis.summary.headingCentered).toBe(true);
   });
 
-  it("checkCompliance(monografia) nao reprova (59 ok / 2 fail esperados no fixture antigo)", () => {
+  it("checkCompliance(monografia) nao reprova (61 ok / 0 fail)", () => {
     const items = checkCompliance(analysis, "monografia");
     const fail = items.filter((i) => i.status === "fail");
     const ok = items.filter((i) => i.status === "ok");
     const failIds = fail.map((i) => i.id).sort();
-    expect(failIds).toEqual(["4.2", "4.3"]);
-    expect(ok.length).toBeGreaterThanOrEqual(59);
+    // 4.2/4.3 (curso-programa e orientador) deixaram de reprovar: o fixture
+    // antigo grava "Orientador(a): …" com caixa mista, e o analyzer comparava
+    // contra /^ORIENTADOR\(A\):/ em maiúsculas (falso negativo corrigido).
+    expect(failIds).toEqual([]);
+    expect(ok.length).toBeGreaterThanOrEqual(61);
+    // Não deixar o item 22.7 (negrito do título da obra) sair do checklist
+    // como "unchecked" ou passar por acidente.
+    const item227 = items.find((item) => item.id === "22.7");
+    expect(analysis.references.entriesBoldTitle).toBe(true);
+    expect(item227?.status).toBe("ok");
   });
 });

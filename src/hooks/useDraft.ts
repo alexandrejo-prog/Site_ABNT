@@ -10,10 +10,16 @@ function hasDraftableContent(fields: AcademicFields, editorText: string): boolea
   return Object.values(fields).some((v) => typeof v === "string" && v.trim().length > 0);
 }
 
-function draftFieldsPayload(fields: AcademicFields): Record<string, string> {
-  const rest = { ...fields };
-  delete (rest as any).workType;
-  return Object.fromEntries(Object.entries(rest).map(([key, value]) => [key, String(value)]));
+function draftFieldsPayload(fields: AcademicFields): Record<string, unknown> {
+  const rest: Record<string, unknown> = { ...fields };
+  delete rest.workType;
+  const payload: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rest)) {
+    if (typeof value === "boolean") payload[key] = value;
+    else if (Array.isArray(value) && value.every((item) => typeof item === "string")) payload[key] = value;
+    else payload[key] = String(value);
+  }
+  return payload;
 }
 
 export interface RestoredDraft {
@@ -44,7 +50,12 @@ export function useDraft(fields: AcademicFields, editorText: string) {
     try {
       const restored: Partial<AcademicFields> = {};
       for (const [key, value] of Object.entries(draft.fields ?? {})) {
+        if (key === "articleBasedFormat") {
+          if (typeof value === "boolean") (restored as any)[key] = value;
+          continue;
+        }
         if (typeof value === "string") (restored as any)[key] = value;
+        else if (Array.isArray(value) && value.every((item) => typeof item === "string")) (restored as any)[key] = value;
       }
       // eslint-disable-next-line react-hooks/set-state-in-effect -- restaura rascunho externo (localStorage) na montagem
       setRestoredDraft({ fields: restored, editorText: draft.editorText ?? "" });

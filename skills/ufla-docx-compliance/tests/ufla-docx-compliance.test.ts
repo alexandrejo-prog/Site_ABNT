@@ -1,4 +1,5 @@
-import { describe, it, expect } from "vitest";
+import { existsSync } from "fs";
+import { beforeAll, describe, it, expect } from "vitest";
 import { analyzeDocx } from "../src/docx-analyzer";
 import { checkCompliance } from "../src/checklist-checker";
 import { generateReport } from "../src/report-generator";
@@ -7,6 +8,13 @@ import { parseCommand } from "../src/skill-activator";
 import type { DocxAnalysis, ChecklistItem } from "../src/types";
 
 const TEST_DOCX = "teste-final.docx";
+
+function assertTrackedFixture(): void {
+  expect(
+    existsSync(TEST_DOCX),
+    `Fixture rastreada ausente: ${TEST_DOCX}. Restaure com: git restore --source=HEAD -- teste-final.docx`,
+  ).toBe(true);
+}
 
 function makeMockAnalysis(overrides?: Partial<DocxAnalysis>): DocxAnalysis {
   return {
@@ -160,6 +168,8 @@ function makeMockAnalysis(overrides?: Partial<DocxAnalysis>): DocxAnalysis {
 }
 
 describe("docx-analyzer", () => {
+  beforeAll(assertTrackedFixture);
+
   it("should analyze a real DOCX file", async () => {
     const analysis = await analyzeDocx(TEST_DOCX);
     expect(analysis.page.widthTwip).toBeGreaterThan(0);
@@ -623,6 +633,8 @@ describe("skill-activator", () => {
 });
 
 describe("validateDocx integration", () => {
+  beforeAll(assertTrackedFixture);
+
   it("should validate a real DOCX file and return a report", async () => {
     const { validateDocx } = await import("../src/index");
     const report = await validateDocx(TEST_DOCX);

@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import * as fs from "fs";
 import { classifyHeadingParagraphs } from "../../../src/docx-heading-semantics";
+import { normalizeReference } from "../../../src/references-normalizer";
 import type { DocxAnalysis } from "./types";
 
 const CM_IN_TWIP = 567;
@@ -19,6 +20,41 @@ function paragraphRunsText(paragraphXml: string): string {
   return [...paragraphXml.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)]
     .map((m) => m[1])
     .join("");
+}
+
+function paragraphRuns(paragraphXml: string): { text: string; bold: boolean }[] {
+  return [...paragraphXml.matchAll(/<w:r\b[\s\S]*?<\/w:r>/g)].map((match) => ({
+    text: paragraphRunsText(match[0]),
+    bold: paragraphHasBold(match[0]),
+  }));
+}
+
+function foldReferenceText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Item 22.7: verifica se o NEGRITO aplicado à referência cobre o título da obra
+ * detectado pelo normalizador. Um "et al." em negrito (ou qualquer outro run
+ * isolado) não pode satisfazer a checagem por acidente.
+ * Retorna null quando o título não é detectável naquela referência.
+ */
+function referenceTitleHasBold(paragraphXml: string): boolean | null {
+  const text = paragraphRunsText(paragraphXml).trim();
+  if (!text) return null;
+  const normalized = normalizeReference(text);
+  const highlight = normalized.detectedHighlight ?? normalized.runs.find((run) => run.bold)?.text;
+  if (!highlight) return null;
+  const boldText = paragraphRuns(paragraphXml)
+    .filter((run) => run.bold)
+    .map((run) => run.text)
+    .join("");
+  return foldReferenceText(boldText).includes(foldReferenceText(highlight));
 }
 
 function paragraphTexts(documentXml: string): string[] {
@@ -150,9 +186,14 @@ export async function analyzeDocx(filePath: string): Promise<DocxAnalysis> {
   const firstLineIndentCount = bodyParas.filter((p) => p[0].includes("w:firstLine")).length;
 
   // === TITLES (classificação semântica: estilo aplicado + outlineLvl resolvido) ===
-  const headingParas = classifyHeadingParagraphs(documentXml, stylesXml).filter(
-    (h) => h.level !== null && h.errors.length === 0,
-  );
+  const classifiedParagraphs = classifyHeadingParagraphs(documentXml, stylesXml);
+  const headingParas = classifiedParagraphs.filter((h) => h.level !== null && h.errors.length === 0);
+  // Índices de TODO parágrafo que é título (mesma enumeração de <w:p> usada por
+  // `paras`/`bodyParas`) — fecha blocos de seção (ex.: lista de referências de um
+  // artigo termina no título do artigo seguinte).
+  const headingBoundaryIdxs = classifiedParagraphs
+    .map((h, i) => (h.level !== null ? i : -1))
+    .filter((i) => i >= 0);
   const heading1Paras = headingParas.filter((h) => h.level === 1);
   const heading2Paras = headingParas.filter((h) => h.level === 2);
   const heading1Count = heading1Paras.length;
@@ -180,7 +221,19 @@ export async function analyzeDocx(filePath: string): Promise<DocxAnalysis> {
   const refHeadingIdxs = normalized
     .map((t, i) => (isRefHeading(t) ? i : -1))
     .filter((i) => i >= 0);
-  const duplicateHeadings = refHeadingIdxs.length > 1;
+
+  // Dissertação por artigos (variante — Manual UFLA Figura 3.23): o corpo tem
+  // títulos "ARTIGO N" e UMA lista de "Referências" própria por artigo (§5,
+  // pág. 91), além da lista geral final. Nesse formato múltiplos headings e
+  // ordens alfabéticas POR LISTA são esperados — as checagens 22.2/22.8/22.11
+  // ficam conscientes da variante para não reprovar o formato oficial.
+  const stripAccentsUpper = (value: string) =>
+    value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().trim();
+  const articleHeadingCount = headingParas.filter((h) => /^ARTIGO(?![A-Z])/.test(stripAccentsUpper(h.text))).length;
+  const isArticleBasedFormat = articleHeadingCount > 0 && refHeadingIdxs.length > 1;
+  const duplicateHeadings = isArticleBasedFormat
+    ? refHeadingIdxs.length > articleHeadingCount + 1
+    : refHeadingIdxs.length > 1;
 
   // Find appendix/annex positions
   const apendIdxs = normalized
@@ -190,8 +243,12 @@ export async function analyzeDocx(filePath: string): Promise<DocxAnalysis> {
     .map((t, i) => (/^anexo/i.test(t) ? i : -1))
     .filter((i) => i >= 0);
 
-  // Extract all reference clusters (blocks of text between REFERENCIAS and next section)
-  const sectionBoundaries = [...refHeadingIdxs, ...apendIdxs, ...anexoIdxs, normalized.length].sort((a, b) => a - b);
+  // Extract all reference clusters (blocks of text between REFERENCIAS and next
+  // section). Títulos encerram a lista: no formato por artigos, a lista do artigo
+  // termina no título do artigo seguinte (ou da TERCEIRA PARTE).
+  const sectionBoundaries = [
+    ...new Set([...refHeadingIdxs, ...apendIdxs, ...anexoIdxs, ...headingBoundaryIdxs, normalized.length]),
+  ].sort((a, b) => a - b);
   const refClusters: { start: number; end: number; entries: string[] }[] = [];
 
   for (let s = 0; s < sectionBoundaries.length - 1; s++) {
@@ -231,8 +288,13 @@ export async function analyzeDocx(filePath: string): Promise<DocxAnalysis> {
 
   // Use the FIRST reference cluster for analysis
   const refIdx = refHeadingIdxs[0] ?? -1;
-  const apendIdx = apendIdxs[0] ?? -1;
-  const anexoIdx = anexoIdxs[0] ?? -1;
+  // O limite da seção de REFERÊNCIAS é o PRÓXIMO apêndice/anexo DEPOIS do
+  // heading — não o primeiro do documento. Trabalhos cujo corpo CITa seções
+  // normativas ("APÊNDICE B – QUESTIONÁRIO", do texto da política anexa) ou
+  // trazem apêndices antes das referências faziam a fatia ir até o fim do
+  // arquivo e a checagem de ordem alfabética reprovasse falso-positivamente.
+  const apendIdx = apendIdxs.find((i) => i > refIdx) ?? -1;
+  const anexoIdx = anexoIdxs.find((i) => i > refIdx) ?? -1;
   const refEnd = [apendIdx, anexoIdx, normalized.length].filter((i) => i > refIdx).sort((a, b) => a - b)[0];
   const refParas = refIdx >= 0 && refEnd > refIdx ? paras.slice(refIdx + 1, refEnd).filter((t) => t.trim().length > 0) : [];
 
@@ -243,16 +305,27 @@ export async function analyzeDocx(filePath: string): Promise<DocxAnalysis> {
   const refHanging = refParaXmls.some((xml) => xml.includes("w:hanging"));
   const refLeft = refParaXmls.some((xml) => xml.includes('w:val="left"') || xml.includes('w:val="both"'));
   const refSingleSpaced = refParaXmls.some((xml) => xml.includes('w:line="240"') || xml.includes('w:line="240"'));
-  const refBoldTitle = refParaXmls.some((xml) => xml.includes("<w:b/>") || xml.includes('w:b w:val="true"'));
+  const refTitleBoldStates = refParaXmls
+    .map((xml) => referenceTitleHasBold(xml))
+    .filter((state): state is boolean => state !== null);
+  const refBoldTitle = refTitleBoldStates.length > 0 && refTitleBoldStates.every(Boolean);
 
   const refHeadingXml = refIdx >= 0 ? bodyParas[refIdx]?.[0] || "" : "";
-  const refHeadingBold = refHeadingXml.includes("<w:b/>") || refHeadingXml.includes('w:b w:val="true"');
-  const refHeadingCentered = refHeadingXml.includes('w:val="center"');
+  const refHeadingBold = paragraphHasBold(refHeadingXml);
+  // Manual UFLA §5: o título "Referências" aparece centralizado — no formato por
+  // artigos TODAS as listas (a de cada artigo e a geral) precisam cumprir isso.
+  const refHeadingCentered =
+    refHeadingIdxs.length > 0 &&
+    refHeadingIdxs.every((index) => (bodyParas[index]?.[0] || "").includes('w:val="center"'));
 
-  const sortedWithAccent = [...refParas].sort((a, b) =>
-    a.localeCompare(b, "pt-BR", { sensitivity: "base" }),
-  );
-  const sortedCorrectly = refParas.every((ref, i) => ref === sortedWithAccent[i]);
+  // Ordem alfabética: conferida LISTA A LISTA (clusters). No formato por artigos
+  // cada artigo ordena a própria lista; a ordenação global não se aplica.
+  const sortedCorrectly = refClusters.every((cluster) => {
+    const sorted = [...cluster.entries].sort((a, b) =>
+      a.localeCompare(b, "pt-BR", { sensitivity: "base" }),
+    );
+    return cluster.entries.every((entry, i) => entry === sorted[i]);
+  });
 
   // === TABLES ===
   const tblXmls = [...documentXml.matchAll(/<w:tbl\b[\s\S]*?<\/w:tbl>/g)];
@@ -270,9 +343,11 @@ export async function analyzeDocx(filePath: string): Promise<DocxAnalysis> {
   const tblCount = tblXmls.length;
   const allBorders = tableDetails.every((t) => t.hasBorders);
 
-  // Find table captions: text like "Quadro N - ..." or "Tabela N - ..." before tables
+  // Find table captions: "Quadro N …" / "Tabela N …" (o Manual UFLA não exige
+  // travessão depois do número — "Quadro 1 Plano de implementação…" é legenda
+  // válida; exigir o hífen causava falso negativo no checker).
   const tableCaptionCount = paras.filter((p) =>
-    /^(Quadro|Tabela)\s+\d+\s*[-–—]/.test(p.trim()),
+    /^(quadro|tabela)\s*\d+/i.test(p.trim()),
   ).length;
 
   const sourceAfterCount = paras.filter((p) =>
@@ -373,13 +448,15 @@ export async function analyzeDocx(filePath: string): Promise<DocxAnalysis> {
   );
   const coverYearSize = yearSizeHp > 0 ? halfPointsToPt(yearSizeHp) : 0;
 
-  const hasLogo = /ufla|logo|image|drawing/i.test(documentXml + header1Xml);
-
   // Dimensões do logo (Manual UFLA §4.2: 7 cm largura × 2,85 cm altura).
   // O logo fica no topo da capa (antes do autor) ou no cabeçalho — NÃO a
   // primeira imagem do corpo (que pode ser uma figura/tabela).
   const coverBlockXml =
     bodyParas.slice(0, Math.max(coverAuthorIdx, 2)).map((p) => p[0]).join("") + header1Xml;
+  // "Possuir logo" exige um DESENHO real na capa/cabeçalho: casar com a
+  // palavra "UFLA" no texto do documento dava falso positivo em qualquer
+  // trabalho (a capa sempre traz "UNIVERSIDADE FEDERAL DE LAVRAS").
+  const hasLogo = /<w:drawing|<wp:inline|<wp:anchor/.test(coverBlockXml + header1Xml);
   const logoExtentMatch = coverBlockXml.match(/<wp:extent\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"/);
   const logoWidthEmu = logoExtentMatch ? parseInt(logoExtentMatch[1], 10) : 0;
   const logoHeightEmu = logoExtentMatch ? parseInt(logoExtentMatch[2], 10) : 0;
@@ -460,10 +537,25 @@ export async function analyzeDocx(filePath: string): Promise<DocxAnalysis> {
   const supplementalStart = hasNature ? natureParaIdx + 1 : 0;
   const supplementalEnd = hasNature ? Math.min(natureParaIdx + 10, paras.length) : 0;
   const suppTexts = paras.slice(supplementalStart, supplementalEnd);
-  const hasCourse = suppTexts.some((t) => /^CURSO:/.test(t.trim()));
-  const hasProgram = suppTexts.some((t) => /^PROGRAMA:/.test(t.trim()));
-  const hasAdvisor = suppTexts.some((t) => /^ORIENTADOR\(A\):/.test(t.trim()));
-  const hasCoadvisor = suppTexts.some((t) => /^COORIENTADOR\(A\):/.test(t.trim()));
+  // O DOCX real grava "Orientador(a): Profª Dra ..." com caixa mista; a comparação
+  // precisa ser ignorante a caixa e a acento (senão é falso NEGATIVO, como
+  // acontecia com "Orientador(a):" vs /^ORIENTADOR\(A\):/).
+  const foldForLabel = (value: string) =>
+    value
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toUpperCase()
+      .trim();
+  const suppFolded = suppTexts.map(foldForLabel);
+  const hasCourse = suppFolded.some((t) => /^CURSO\b/.test(t));
+  // O Manual UFLA 3.1.2.1.1 exige que a NATUREZA cite o programa ("como parte
+  // das exigências do Programa de Pós-Graduação..."), então o programa contado
+  // na própria natureza também satisfaz o requisito.
+  const hasProgram =
+    suppFolded.some((t) => /^PROGRAMA\b/.test(t)) ||
+    /PROGRAMA DE POS[-\s]?GRADUACAO/.test(foldForLabel(natureText));
+  const hasAdvisor = suppFolded.some((t) => /^ORIENTADOR\(A\)/.test(t));
+  const hasCoadvisor = suppFolded.some((t) => /^COORIENTADOR\(A\)/.test(t));
 
   let englishTitleText = "";
   let hasEnglishTitle = false;

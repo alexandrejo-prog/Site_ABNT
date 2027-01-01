@@ -212,6 +212,27 @@ describe("CPG first page layout", () => {
     expect(text).not.toContain("Curso:");
   });
 
+  it("ordena referências por chave ABNT com sobrenomes compostos/partículas", async () => {
+    const documentXml = await generatedCpgXml(
+      {
+        ...cpgFields,
+        referencias: [
+          "SILVA, João. Obra A. Lavras: UFLA, 2024.",
+          "DE SOUZA, Maria. Obra B. Lavras: UFLA, 2024.",
+          "D'ÁVILA, Ana. Obra C. Lavras: UFLA, 2024.",
+          "DA COSTA, Lia. Obra D. Lavras: UFLA, 2024.",
+        ].join("\n"),
+      },
+    );
+    const text = documentText(documentXml);
+    const positions = ["ÁVILA, Ana", "DA COSTA, Lia", "DE SOUZA, Maria", "SILVA, João"].map((author) =>
+      text.indexOf(author),
+    );
+
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  });
+
   it("converte quadro tabulado em tabela DOCX no CPG", async () => {
     const editorText = `Quadro 3 - Articulação entre eixos
 Eixo\tIndicador\tRoteiro

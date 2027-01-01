@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateDocxBlob } from "../../src/export-docx";
+import { calculateTextualStartPage, generateDocxBlob } from "../../src/export-docx";
 import { emptyAcademicFields, type AcademicFields } from "../../src/ufla-rules";
 import { loadDocxParts } from "../test-utils/ooxml";
 
@@ -62,6 +62,21 @@ describe("acceptance: paginacao textual comeca nas pre-textuais contadas (nao em
     const preTextual = sections.filter((s) => !s.hasHeader);
     expect(preTextual.length).toBe(1);
     expect(preTextual[0].start).toBeNull();
+  });
+
+  it("calculateTextualStartPage: vazio, errata e lista única sem dupla contagem", () => {
+    const base = { ...emptyAcademicFields(), workType: "outro" as const };
+    expect(calculateTextualStartPage(base, false)).toBe(4);
+    expect(calculateTextualStartPage({ ...base, errata: "Correção da página 2." }, false)).toBe(5);
+    expect(calculateTextualStartPage({ ...base, listaQuadros: "Quadro 1 - Cronograma" }, false)).toBe(5);
+  });
+
+  it("calculateTextualStartPage: pré-textual longo ocupa mais de uma página", () => {
+    const longResumo = Array.from({ length: 80 }, (_, i) => `Linha ${i + 1} do resumo expandido.`).join("\n");
+    const fieldsWithLongResumo = { ...emptyAcademicFields(), workType: "outro" as const, resumo: longResumo };
+    expect(calculateTextualStartPage(fieldsWithLongResumo, false)).toBeGreaterThan(
+      calculateTextualStartPage({ ...emptyAcademicFields(), workType: "outro" as const }, false),
+    );
   });
 
   it("monografia sem indicadores comeca a numeracao na folha 6 (folha+aprovacao+resumo+abstract+sumario)", async () => {

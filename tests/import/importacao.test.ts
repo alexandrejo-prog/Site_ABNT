@@ -39,8 +39,12 @@ function structureFromBlocks(blocks: ImportedBlock[]): DocxStructure {
 }
 
 function templatePath(): string {
-  const searchDirs = [join(process.cwd(), "Regras"), process.cwd()];
+  // A raiz contém a fixture rastreada no git; Regras/ é dependência externa
+  // local (ignorada pelo .gitignore) e só é usada como fallback.
+  const searchDirs = [process.cwd(), join(process.cwd(), "Regras")];
+  const searched: string[] = [];
   for (const dir of searchDirs) {
+    searched.push(dir);
     let file: string | undefined;
     try {
       file = readdirSync(dir).find(
@@ -51,7 +55,14 @@ function templatePath(): string {
     }
     if (file) return join(dir, file);
   }
-  throw new Error("Template DOCX da UFLA não encontrado.");
+  throw new Error(
+    [
+      "Fixture rastreada do template UFLA ausente: TEMPLATE_Manual - Formato padrao.docx.",
+      `Diretórios procurados: ${searched.join(", ")}`,
+      "A pasta Regras/ é dependência externa local (ignorada pelo git).",
+      "Restaure a fixture versionada com: git restore --source=HEAD -- \"TEMPLATE_Manual - Formato padrao.docx\"",
+    ].join(" "),
+  );
 }
 
 async function detectTemplate() {

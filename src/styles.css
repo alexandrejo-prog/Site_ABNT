@@ -1068,6 +1068,30 @@ textarea:focus-visible,
   font-size: 0.82rem;
 }
 
+/* Variante "dissertação por artigos" — Manual UFLA §3/pág. 26 e §5/pág. 91 */
+.work-type-variant {
+  margin: 8px 0 0;
+}
+
+.work-type-variant-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #2f3d46;
+  cursor: pointer;
+}
+
+.work-type-variant-toggle input {
+  accent-color: var(--ufla-green);
+}
+
+.work-type-variant-hint {
+  margin: 6px 0 0;
+  color: #33464f;
+}
+
 .editor-mode-toolbar {
   align-items: center;
   gap: 10px;

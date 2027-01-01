@@ -128,6 +128,26 @@ export function runOoxmlChecks(parts: DocxParts, opts?: { requireLongQuote?: boo
   const paras = paragraphsOf(documentXml);
   const norm = normalizedParagraphs(documentXml);
 
+  // Parágrafos de corpo: remove tabelas, localiza a primeira seção numerada e
+  // para em REFERÊNCIAS. Exclui títulos, legendas, fontes, citações longas,
+  // listas e equações para verificar ocorrência REAL de espaçamento/recuo/
+  // alinhamento em cada parágrafo de prosa — não apenas em um exemplo.
+  const proseXml = documentXml.replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/g, "");
+  const proseParas = paragraphsOf(proseXml);
+  const proseNorm = normalizedParagraphs(proseXml);
+  const firstNumberedHeading = proseNorm.findIndex((t) => /^\d+(?:\.\d+)*\s+[A-Z]/.test(t));
+  const proseReferencesIdx = proseNorm.findIndex((t) => /^REFER.NCIAS\b/.test(t));
+  const bodyStart = firstNumberedHeading >= 0 ? firstNumberedHeading + 1 : proseParas.length;
+  const bodyEnd = proseReferencesIdx > bodyStart ? proseReferencesIdx : proseParas.length;
+  const bodyParas = proseParas.slice(bodyStart, bodyEnd).filter((p) => {
+    const text = paragraphText(p).trim();
+    if (!text) return false;
+    if (/w:pStyle w:val="(?:ufla_titulo|Heading|ufla_legenda|ufla_fonte|ufla_citacao_longa|ufla_referencia|ufla_lista|List)/i.test(p)) return false;
+    if (/<w:numPr\b/.test(p) || /<m:oMath\b/.test(p)) return false;
+    if (/^(Fonte:|Palavras-chave:|Keywords:|Tabela\s+\d+|Quadro\s+\d+|Figura\s+\d+|Gr[aá]fico\s+\d+|Ilustra[cç][aã]o\s+\d+)/i.test(text)) return false;
+    return true;
+  });
+
   // ---------------------------------------------------------------------
   // 2.1 + 2.2/2.3/2.4/2.5 — página e margens em TODAS as seções
   // ---------------------------------------------------------------------
@@ -170,7 +190,40 @@ export function runOoxmlChecks(parts: DocxParts, opts?: { requireLongQuote?: boo
   // Tipografia
   // ---------------------------------------------------------------------
   const stylesHaveTnr = stylesXml.includes('w:ascii="Times New Roman"') || stylesXml.includes("w:ascii='Times New Roman'");
-  if (!stylesHaveTnr) issues.push(issue("font-times", "Times New Roman ausente nos estilos do documento.", "error", "Manual UFLA 7.1", "estilos"));
+  const styleFontMap = new Map<string, string>();
+  for (const m of stylesXml.matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)) {
+    const font = m[2].match(/<w:rFonts\b[^>]*w:ascii="([^"]+)"/)?.[1];
+    if (font) styleFontMap.set(m[1], font);
+  }
+  const rPrDefault = stylesXml.match(/<w:rPrDefault\b[^>]*>([\s\S]*?)<\/w:rPrDefault>/)?.[1] ?? "";
+  const defaultStyleFont = rPrDefault.match(/<w:rFonts\b[^>]*w:ascii="([^"]+)"/)?.[1] ?? null;
+  const resolvedRuns: Array<{ text: string; font: string | null }> = [];
+  for (const p of proseParas) {
+    const styleId = p.match(/<w:pStyle w:val="([^"]+)"/)?.[1] ?? null;
+    const styleFont = styleId ? styleFontMap.get(styleId) ?? null : null;
+    for (const rm of p.matchAll(/<w:r\b[\s\S]*?<\/w:r>/g)) {
+      const run = rm[0];
+      const text = [...run.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]).join("").trim();
+      if (!text) continue;
+      const explicit = run.match(/<w:rFonts\b[^>]*w:ascii="([^"]+)"/)?.[1] ?? null;
+      resolvedRuns.push({ text, font: explicit ?? styleFont ?? defaultStyleFont });
+    }
+  }
+  const resolvedTnr = resolvedRuns.filter((run) => run.font === TNR).length;
+  const foreignRuns = resolvedRuns.filter((run) => run.font !== null && run.font !== TNR);
+  if (!stylesHaveTnr) {
+    issues.push(issue("font-times", "Times New Roman ausente nos estilos do documento.", "error", "Manual UFLA 7.1", "estilos"));
+  } else if (resolvedRuns.length > 0 && (resolvedTnr === 0 || foreignRuns.length > 0)) {
+    issues.push(
+      issue(
+        "font-times",
+        `${foreignRuns.length || resolvedRuns.length - resolvedTnr}/${resolvedRuns.length} run(s) de texto sem Times New Roman resolvida (estilos/execução).`,
+        "error",
+        "Manual UFLA 7.1",
+        "corpo",
+      ),
+    );
+  }
   const nonTnrFonts = new Set<string>();
   for (const m of documentXml.matchAll(/w:rFonts[^>]*w:ascii="([^"]+)"/g)) {
     if (m[1] !== TNR) nonTnrFonts.add(m[1]);
@@ -181,14 +234,50 @@ export function runOoxmlChecks(parts: DocxParts, opts?: { requireLongQuote?: boo
   if (!/w:sz w:val="24"/.test(documentXml)) issues.push(issue("body-size-12", "Nenhum run com corpo 12pt (sz=24) encontrado.", "error", "Manual UFLA 7.1", "corpo"));
 
   // ---------------------------------------------------------------------
-  // Espaçamento e alinhamento do corpo
+  // Espaçamento, recuo e alinhamento do corpo — ocorrência por parágrafo
   // ---------------------------------------------------------------------
-  const line360 = paras.filter((p) => p.includes('w:line="360"'));
-  if (line360.length === 0) issues.push(issue("body-spacing-1-5", "Nenhum parágrafo de corpo com espaçamento 1,5 (w:line=360).", "error", "Manual UFLA 7.2", "corpo"));
-  if (!documentXml.includes('w:firstLine="709"') && !documentXml.includes('w:firstLine="708"')) {
-    issues.push(issue("body-first-line-indent", "Recuo de primeira linha de parágrafo (1,25 cm = 709 twips) ausente.", "error", "Manual UFLA 7.2", "corpo"));
+  const missingBodySpacing = bodyParas.filter((p) => !p.includes('w:line="360"'));
+  if (bodyParas.length === 0 || missingBodySpacing.length > 0) {
+    issues.push(
+      issue(
+        "body-spacing-1-5",
+        bodyParas.length === 0
+          ? "Nenhum parágrafo de corpo identificado entre a primeira seção numerada e REFERÊNCIAS para validar espaçamento 1,5."
+          : `${missingBodySpacing.length}/${bodyParas.length} parágrafo(s) de corpo sem espaçamento 1,5 (w:line=360).`,
+        "error",
+        "Manual UFLA 7.2",
+        "corpo",
+      ),
+    );
   }
-  if (!documentXml.includes('w:val="both"')) issues.push(issue("body-justified", "Nenhum parágrafo justificado (w:jc both) no corpo.", "error", "Manual UFLA 7.2", "corpo"));
+  const missingBodyIndent = bodyParas.filter((p) => !/w:firstLine="(?:709|708)"/.test(p));
+  if (bodyParas.length === 0 || missingBodyIndent.length > 0) {
+    issues.push(
+      issue(
+        "body-first-line-indent",
+        bodyParas.length === 0
+          ? "Nenhum parágrafo de corpo identificado para validar recuo de primeira linha (1,25 cm = 709 twips)."
+          : `${missingBodyIndent.length}/${bodyParas.length} parágrafo(s) de corpo sem recuo de primeira linha (1,25 cm = 709 twips).`,
+        "error",
+        "Manual UFLA 7.2",
+        "corpo",
+      ),
+    );
+  }
+  const missingBodyJustify = bodyParas.filter((p) => !/<w:jc\b[^>]*w:val="(?:both|justify)"/.test(p));
+  if (bodyParas.length === 0 || missingBodyJustify.length > 0) {
+    issues.push(
+      issue(
+        "body-justified",
+        bodyParas.length === 0
+          ? "Nenhum parágrafo de corpo identificado para validar alinhamento justificado (w:jc both)."
+          : `${missingBodyJustify.length}/${bodyParas.length} parágrafo(s) de corpo sem alinhamento justificado (w:jc both).`,
+        "error",
+        "Manual UFLA 7.2",
+        "corpo",
+      ),
+    );
+  }
 
   // ---------------------------------------------------------------------
   // Citação longa: 4 cm (2268), 11 pt (sz 22), espaço simples (240)
@@ -258,19 +347,14 @@ export function runOoxmlChecks(parts: DocxParts, opts?: { requireLongQuote?: boo
     if (!/\\o/.test(tocInstr)) issues.push(issue("toc-range", "Campo TOC sem faixa de níveis (\\o).", "error", "Manual UFLA 3.3", "sumário"));
     if (!/\\h/.test(tocInstr)) issues.push(issue("toc-hyperlink", "Campo TOC sem hiperlinks (\\h).", "error", "Manual UFLA 3.3", "sumário"));
   }
-  // toc-style: o gerador emite o campo TOC (TOC \o \h) e os estilos TOC1-3 são
-  // aplicados pelo Word ao atualizar o campo; a referência literal w:val="TOC"
-  // só existe no RESULTADO do campo (pós-update). Com campo presente é
-  // não-estrutural (warning); sem campo, o gap real já é toc-field (error).
+  // toc-style: achado estrutural não pode ser rebaixado a warning só porque o
+  // campo TOC existe; o estilo referenciado precisa estar presente no documento.
   if (!/w:val="TOC"/.test(documentXml) && !/w:val="TableOfContents"/.test(documentXml)) {
-    const hasTocField = /TOC/.test(tocInstr);
     issues.push(
       issue(
         "toc-style",
-        hasTocField
-          ? "Estilo do sumário não referenciado literalmente (campo TOC presente; TOC1-3 populados pelo Word no update) — não-estrutural."
-          : "Estilo do sumário (TOC) não referenciado no documento.",
-        hasTocField ? "warning" : "error",
+        "Estilo do sumário (TOC) não referenciado no documento.",
+        "error",
         "Manual UFLA 3.3",
         "sumário",
       ),
@@ -302,8 +386,21 @@ export function runOoxmlChecks(parts: DocxParts, opts?: { requireLongQuote?: boo
   // ---------------------------------------------------------------------
   const tableCount = (documentXml.match(/<w:tbl\b/g) || []).length;
   const imageCount = (documentXml.match(/<w:drawing\b|<wp:inline|<wp:anchor/g) || []).length;
-  if (!documentXml.includes("Fonte:")) {
-    issues.push(issue("table-source", "Nenhuma legenda de fonte ('Fonte:') detectada nas ilustrações/tabelas.", "error", "Manual UFLA 10", "tabelas/ilustrações"));
+  const captionCount = paras.filter((p) =>
+    /^(Tabela|Quadro|Figura|Gr[aá]fico|Ilustra[cç][aã]o)\s+\d+/i.test(paragraphText(p).trim()),
+  ).length;
+  const sourceCount = paras.filter((p) => /^Fonte:/i.test(paragraphText(p).trim())).length;
+  const requiredSources = Math.max(tableCount, captionCount);
+  if (requiredSources > 0 && sourceCount < requiredSources) {
+    issues.push(
+      issue(
+        "table-source",
+        `${sourceCount}/${requiredSources} legenda(s) de fonte ('Fonte:') detectada(s) para ${tableCount} tabela(s) e ${captionCount} legenda(s) de tabela/ilustração.`,
+        "error",
+        "Manual UFLA 10",
+        "tabelas/ilustrações",
+      ),
+    );
   }
 
   // ---------------------------------------------------------------------
@@ -338,7 +435,9 @@ export function runOoxmlChecks(parts: DocxParts, opts?: { requireLongQuote?: boo
   // ---------------------------------------------------------------------
   // settings.xml: atualização automática de campos
   // ---------------------------------------------------------------------
-  if (settingsXml && !settingsXml.includes("w:updateFields")) {
+  if (!settingsXml) {
+    issues.push(issue("settings-missing", "word/settings.xml ausente — não é possível verificar/garantir a atualização de campos (w:updateFields).", "error", "Prática DOCX", "sumário"));
+  } else if (!settingsXml.includes("w:updateFields")) {
     issues.push(issue("update-fields", "settings.xml sem <w:updateFields/> — sumário/paginação podem não ser atualizados ao abrir.", "error", "Prática DOCX", "sumário"));
   }
 

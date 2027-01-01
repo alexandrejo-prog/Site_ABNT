@@ -936,6 +936,32 @@ export function identifyAcademicFields(
 // (zip bomb) são recusados com mensagem amigável antes de ler o conteúdo.
 export const MAX_IMPORT_FILE_BYTES = 60 * 1024 * 1024; // 60 MB
 
+/**
+ * DOCX "salvo em branco" (zero texto, zero imagens, zero tabelas) não é um
+ * documento importável: o usuário perderia o trabalho no editor e o
+ * importador não teria nada a preservar. Falha cedo, com mensagem orientativa
+ * (o DOCX vazio é um erro comum ao salvar em branco pelo Word).
+ */
+function assertNonEmptyImportedDocument(
+  structure: { text?: string; images?: unknown[]; paragraphs?: Array<{ text?: string }> },
+  fileName: string,
+): void {
+  const hasText = (structure.text ?? "").trim().length > 0;
+  const hasImages = (structure.images?.length ?? 0) > 0;
+  const hasTableCells = (structure.paragraphs ?? []).some((paragraph) =>
+    (paragraph?.text ?? "").trim().length > 0,
+  );
+  if (hasText || hasImages || hasTableCells) return;
+
+  throw new EmptyDocumentError(
+    `O arquivo "${fileName}" está vazio (salvo em branco): não contém texto, imagens nem tabelas. ` +
+      "Abra o documento no Word, salve já com o conteúdo e importe novamente.",
+  );
+}
+
+/** Erro específico de DOCX em branco — não pode ser engolido pelo catch geral. */
+class EmptyDocumentError extends Error {}
+
 export async function importDocumentFile(file: File): Promise<ImportResult> {
   const extension = file.name.split(".").pop()?.toLowerCase();
   const messages: string[] = [];
@@ -986,6 +1012,8 @@ export async function importDocumentFile(file: File): Promise<ImportResult> {
       });
       const detected = detectAcademicFieldsFromStructure(normalized.structure);
 
+      assertNonEmptyImportedDocument(normalized.structure, file.name);
+
       return buildImportResult(normalized, detected, [
         ...messages,
         ...changeWarnings,
@@ -993,7 +1021,9 @@ export async function importDocumentFile(file: File): Promise<ImportResult> {
         ...normalized.messages,
         ...detected.messages,
       ]);
-    } catch {
+    } catch (error) {
+      // A ausência TOTAL de conteúdo é decisão final (não é falha de leitura).
+      if (error instanceof EmptyDocumentError) throw error;
       if (mammothText.trim()) {
         const normalized = normalizePlainAcademicText(mammothText);
         const detected = detectAcademicFieldsFromStructure(normalized.structure);

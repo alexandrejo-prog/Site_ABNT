@@ -289,6 +289,14 @@ describe("buildPreviewHtml - matriz por tipo de trabalho", () => {
     expect(html).toContain("Resumo do trabalho.");
   });
 
+  it("CPG não exibe numeração de página no preview (CPG_RULES.pageNumbersSuppressed)", () => {
+    for (const workType of ["resumo_cpg", "resumo_expandido_cpg", "artigo_completo_cpg"] as const) {
+      const html = previewFor(baseFields({ workType }), "# 1 Introducao\nTexto.\n");
+      expect(html).not.toContain("preview-page-number");
+      expect(html).not.toContain('aria-label="Página');
+    }
+  });
+
   it("Projeto de pesquisa inclui capa, folha de rosto, resumo, abstract e sumário", () => {
     const html = previewFor(
       baseFields({

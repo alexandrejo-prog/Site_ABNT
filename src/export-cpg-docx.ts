@@ -2,7 +2,9 @@ import {
   AlignmentType,
   BorderStyle,
   Document,
+  FootnoteReferenceRun,
   HeadingLevel,
+  ImageRun,
   InternalHyperlink,
   Packer,
   PageOrientation,
@@ -15,11 +17,21 @@ import {
   WidthType,
 } from "docx";
 import type { IParagraphOptions } from "docx";
-import { BLACK as SHARED_BLACK, dedupeReferences, referenceRunToTextRun } from "./docx-shared";
+import { BLACK as SHARED_BLACK, dedupeReferences, referenceRunToTextRun, sortReferencesByAuthorKey } from "./docx-shared";
 import { DOCUMENT_STYLES } from "./docx-styles";
-import { cleanMojibakeText, rawOmmlMarkerParagraph, sourceParagraph, splitParagraphs as coreSplitParagraphs, textRunsFromMarkup as coreTextRunsFromMarkup, hasText, detectCaption, tabbedTableBlock } from "./docx-render-core";
-import { parseEditorContent, importedTableParagraph, type DocxGenerationInput, type EditorBlock } from "./export-docx";
+import { cleanMojibakeText, rawOmmlMarkerParagraph, splitParagraphs as coreSplitParagraphs, tableBordersForCaption, textRunsFromMarkup as coreTextRunsFromMarkup, hasText, detectCaption, tabbedTableBlock } from "./docx-render-core";
+import {
+  parseEditorContent,
+  applyFieldContentSections,
+  reportExportWarnings,
+  buildFootnoteIdMap,
+  buildFootnotes,
+  type DocxGenerationInput,
+  type EditorBlock,
+} from "./export-docx";
 import type { ImportedTable } from "./imported-tables";
+import type { ImportedDocumentImage } from "./imported-images";
+import { fitImageSize } from "./image-size";
 import { CPG_RULES, UFLA_RULES, cmToTwip } from "./ufla-rules";
 import { dedupeCpgAffiliations, splitCpgReferences, stripCpgForbiddenSections } from "./cpg-content-filter";
 import { normalizeReferences } from "./references-normalizer";
@@ -75,8 +87,76 @@ function ensureTerminalPeriod(value: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
-function textRunsFromMarkup(text: string, size = BODY_SIZE, font = CPG_RULES.typography.fontFamily): Array<TextRun | InternalHyperlink> {
-  return coreTextRunsFromMarkup(cleanMojibakeText(text), size, font);
+/**
+ * O template CPG marca notas de rodapé com dígitos ASCII colados ao nome do
+ * autor (ex.: "José Nascimento Junior4"). Sem a remoção, o dígito vaza como
+ * texto órfão no DOCX final. Superíndices Unicode (¹²³⁴) são PRESERVADOS:
+ * o próprio template os usa nas afiliações (P003–P005).
+ */
+function stripCpgFootnoteMarkers(value: string): string {
+  return value.replace(/(\D)\d+(?=[\s;,]|$)/g, "$1").replace(/\s{2,}/g, " ").trim();
+}
+
+/**
+ * O campo de autores do CPG separa os autores por vírgula no formulário
+ * ("João da Silva Ferreira¹, Maria Santos²"), mas o template exige ponto e
+ * vírgula + espaço ("João da Silva Ferreira¹; Maria Santos²") — P003–P005 e o
+ * artefato oficial resumo-expandido-cpg.
+ *
+ * A conversão só acontece quando TODOS os segmentos terminam em marcador de
+ * nota (¹²³⁴… ou dígito ASCII): assim "SILVA, JOAO" (formato ABNT
+ * sobrenome, inicial) e "Ana, Bruno" (nomes separados por vírgula) passam
+ * intactos — a vírgula deles não separa autores com nota.
+ */
+function normalizeCpgAuthorSeparators(value: string): string {
+  const parts = value
+    .split(/\s*,\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length < 2) return value.trim();
+  const markerAtEnd = /[\u00B9\u00B2\u00B3\u2070\u2074-\u2079]|\d$/;
+  if (!parts.every((part) => markerAtEnd.test(part))) return value.trim();
+  return parts.join("; ");
+}
+
+function cpgAuthorText(value: string): string {
+  return normalizeCpgAuthorSeparators(stripCpgFootnoteMarkers(cleanMojibakeText(value)));
+}
+
+let activeCpgFootnoteIdMap: ReadonlyMap<number, number> | null = null;
+
+function footnoteMarkerIds(blocks: EditorBlock[]): number[] {
+  const ids = new Set<number>();
+  for (const block of blocks) {
+    for (const match of block.text.matchAll(/\[\^(\d+)\]/g)) {
+      ids.add(Number(match[1]));
+    }
+  }
+  return [...ids];
+}
+
+function textRunsFromMarkup(
+  text: string,
+  size = BODY_SIZE,
+  font = CPG_RULES.typography.fontFamily,
+): Array<TextRun | InternalHyperlink | FootnoteReferenceRun> {
+  const cleaned = cleanMojibakeText(text);
+  const idMap = activeCpgFootnoteIdMap;
+  if (!idMap || !/\[\^\d+\]/.test(cleaned)) {
+    return coreTextRunsFromMarkup(cleaned, size, font);
+  }
+  const runs: Array<TextRun | InternalHyperlink | FootnoteReferenceRun> = [];
+  for (const segment of cleaned.split(/(\[\^\d+\])/)) {
+    if (!segment) continue;
+    const marker = /^\[\^(\d+)\]$/.exec(segment);
+    if (marker) {
+      const assignedId = idMap.get(Number(marker[1]));
+      if (assignedId !== undefined) runs.push(new FootnoteReferenceRun(assignedId));
+      continue;
+    }
+    runs.push(...coreTextRunsFromMarkup(segment, size, font));
+  }
+  return runs.length ? runs : [run("", { size, font })];
 }
 
 function paragraph(text: string, options: Partial<IParagraphOptions> = {}): Paragraph {
@@ -183,6 +263,24 @@ function cpgCaptionParagraph(text: string, tableCaption: boolean): Paragraph {
   });
 }
 
+/**
+ * Fonte de quadro/tabela/ilustração no CPG: Helvetica 10 pt, centralizada,
+ * mesmo recuo lateral das legendas (template CPG, P006–P009).
+ */
+function cpgSourceParagraph(text: string): Paragraph {
+  return new Paragraph({
+    alignment: AlignmentType.CENTER,
+    spacing: { before: SIX_PT, after: SIX_PT, line: SINGLE_LINE },
+    indent: { left: ABSTRACT_INDENT, right: ABSTRACT_INDENT },
+    children: [
+      run(cleanMojibakeText(text), {
+        size: CPG_RULES.typography.captionFontSizePt * 2,
+        font: CPG_RULES.typography.captionFontFamily,
+      }),
+    ],
+  });
+}
+
 function isCaption(text: string): "figure" | "table" | null {
   const result = detectCaption(cleanMojibakeText(text).trim());
   if (!result) return null;
@@ -208,14 +306,7 @@ function tableFromBlock(block: EditorBlock): Table {
   const columnCount = Math.max(1, ...rows.map((row) => row.length));
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
-    borders: {
-      top: { style: BorderStyle.SINGLE, size: 4, color: BLACK },
-      bottom: { style: BorderStyle.SINGLE, size: 4, color: BLACK },
-      left: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
-      right: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
-      insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: BLACK },
-      insideVertical: { style: BorderStyle.NONE, size: 0, color: "FFFFFF" },
-    },
+    borders: cpgTableBorders(),
     rows: rows.map((row, rowIndex) =>
       new TableRow({
         ...(rowIndex === 0 ? { tableHeader: true } : {}),
@@ -225,7 +316,8 @@ function tableFromBlock(block: EditorBlock): Table {
             margins: { top: 80, bottom: 80, left: 80, right: 80 },
             children: [
               new Paragraph({
-                alignment: AlignmentType.LEFT,
+                // Template CPG: células centralizadas (como cpgImportedTableParagraph).
+                alignment: AlignmentType.CENTER,
                 spacing: { before: 0, after: 0, line: SINGLE_LINE },
                 children: [run(row[cellIndex] ?? "", { bold: rowIndex === 0 })],
               }),
@@ -237,7 +329,125 @@ function tableFromBlock(block: EditorBlock): Table {
   });
 }
 
-function blockToParagraph(block: EditorBlock, firstParagraphInSection: boolean, importedTables: ImportedTable[] = []): CpgChild[] {
+/**
+ * Bordas CPG por rótulo da legenda (Manual UFLA §3.2.10): `Tabela <n>` fica
+ * aberta lateralmente com traço duplo em topo/rodapé; `Quadro <n>` ou tabela
+ * sem rótulo reconhecível fica fechada (traço simples em todos os lados).
+ */
+const CPG_TABLE_BORDER_SOLID = { style: BorderStyle.SINGLE, size: 4, color: BLACK };
+
+function cpgTableBorders(caption?: string) {
+  return tableBordersForCaption(caption ?? "", "auto", CPG_TABLE_BORDER_SOLID);
+}
+
+function cpgImportedTableParagraph(table: ImportedTable | undefined): CpgChild[] {
+  if (!table || !table.rows.length) return [];
+
+  const caption = table.caption ? cleanMojibakeText(table.caption).trim() : "";
+  const result: CpgChild[] = [];
+
+  if (caption) {
+    const sourceMatch = caption.match(/^(.*?)(\s*Fonte:.*)$/is);
+    if (sourceMatch) {
+      result.push(cpgCaptionParagraph(sourceMatch[1].trim(), true));
+      result.push(cpgSourceParagraph(sourceMatch[2].trim()));
+    } else {
+      result.push(cpgCaptionParagraph(caption, true));
+    }
+  }
+
+  const columnCount = Math.max(1, ...table.rows.map((row) => row.length));
+  const columnWidth = Math.max(1, Math.floor(100 / columnCount));
+
+  result.push(
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: cpgTableBorders(caption),
+      rows: table.rows.map((row, rowIndex) =>
+        new TableRow({
+          ...(rowIndex === 0 ? { tableHeader: true } : {}),
+          children: Array.from(
+            { length: columnCount },
+            (_, cellIndex) =>
+              new TableCell({
+                width: { size: columnWidth, type: WidthType.PERCENTAGE },
+                margins: { top: 40, bottom: 40, left: 80, right: 80 },
+                children: [
+                  new Paragraph({
+                    // Template CPG: células de quadro/tabela centralizadas.
+                    alignment: AlignmentType.CENTER,
+                    spacing: { line: SINGLE_LINE, after: 0 },
+                    children: [run(row[cellIndex]?.text ?? "", { bold: rowIndex === 0 })],
+                  }),
+                ],
+              }),
+          ),
+        }),
+      ),
+    }),
+  );
+
+  return result;
+}
+
+function cpgImportedImageParagraph(
+  image: ImportedDocumentImage | undefined,
+  markerText?: string,
+): Paragraph[] {
+  if (!image?.data?.byteLength) {
+    // Marcador stale não pode sumir: emite placeholder visível com o id.
+    const id = markerText?.trim() ? ` (id: ${markerText.trim()})` : "";
+    return [
+      new Paragraph({
+        alignment: AlignmentType.BOTH,
+        spacing: { before: SIX_PT, after: 0, line: SINGLE_LINE },
+        indent: { firstLine: BODY_FIRST_LINE },
+        children: [
+          run(
+            `[Imagem importada: dados originais indisponíveis${id} — reinsira manualmente esta imagem no documento final]`,
+          ),
+        ],
+      }),
+    ];
+  }
+
+  const caption = image.caption ? cleanMojibakeText(image.caption).trim() : "";
+  const result: Paragraph[] = [];
+  // Proporção ORIGINAL da ilustração (Manual UFLA §3.2.9): usa as dimensões
+  // declaradas ou, na falta, lê os cabeçalhos PNG/JPEG/GIF dos próprios bytes.
+  const size = fitImageSize(image, image.data);
+
+  // No modelo CPG a legenda vem ACIMA da ilustração.
+  if (caption) result.push(cpgCaptionParagraph(caption, false));
+
+  result.push(
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: SIX_PT, after: SIX_PT, line: SINGLE_LINE },
+      children: [
+        new ImageRun({
+          data: image.data,
+          transformation: {
+            width: size.width,
+            height: size.height,
+          },
+          altText: {
+            title: caption || image.fileName || image.id,
+            description: image.source || "Imagem importada do documento original (NBR 17225)",
+            name: image.fileName || image.id,
+          },
+        }),
+      ],
+    }),
+  );
+
+  const imageSource = typeof image.source === "string" ? image.source : "";
+  if (hasText(imageSource)) result.push(cpgSourceParagraph(imageSource));
+
+  return result;
+}
+
+function blockToParagraph(block: EditorBlock, firstParagraphInSection: boolean, importedTables: ImportedTable[] = [], importedImages: ImportedDocumentImage[] = []): CpgChild[] {
   if (block.type === "heading1") return [sectionTitle(block.text, HeadingLevel.HEADING_1)];
   if (block.type === "heading2") return [sectionTitle(block.text, HeadingLevel.HEADING_2)];
   if (block.type === "heading3") return [sectionTitle(block.text, HeadingLevel.HEADING_3)];
@@ -260,16 +470,28 @@ function blockToParagraph(block: EditorBlock, firstParagraphInSection: boolean, 
       font: CPG_RULES.typography.fontFamily,
       bodySize: BODY_SIZE,
       captionRenderer: (text, kind) => cpgCaptionParagraph(text, kind === "table"),
+      borders: "auto",
+      // Template CPG: células centralizadas e fonte em Helvetica 10 pt.
+      cellAlignment: "center",
+      sourceFont: CPG_RULES.typography.captionFontFamily,
+      sourceAlignment: "center",
     });
   }
 
   if (block.type === "importedTable") {
     const table = importedTables.find((item) => item.id === block.text);
-    return importedTableParagraph(table);
+    return cpgImportedTableParagraph(table);
+  }
+
+  if (block.type === "importedImage") {
+    return cpgImportedImageParagraph(
+      importedImages.find((image) => image.id === block.text),
+      block.text,
+    );
   }
 
   if (block.type === "source") {
-    return [sourceParagraph(block.text)];
+    return [cpgSourceParagraph(block.text)];
   }
 
   if (block.type === "equation") {
@@ -280,7 +502,7 @@ function blockToParagraph(block: EditorBlock, firstParagraphInSection: boolean, 
   if (caption) return [cpgCaptionParagraph(block.text, caption === "table")];
 
   if (/^Fonte\s*:/i.test(block.text)) {
-    return [sourceParagraph(block.text)];
+    return [cpgSourceParagraph(block.text)];
   }
 
   return [
@@ -317,9 +539,7 @@ function referenceParagraphs(references: string[], editorReferenceTitle?: string
 
   const title = cleanMojibakeText(editorReferenceTitle || referenceTitleFor(references)).trim() || "REFERÊNCIAS";
   const normalized = normalizeReferences(cleanReferences).filter((reference) => reference.text.trim().length > 0);
-  const normalizedReferences = dedupeReferences(normalized).sort((a, b) =>
-    a.text.localeCompare(b.text, "pt-BR", { sensitivity: "base" }),
-  );
+  const normalizedReferences = sortReferencesByAuthorKey(dedupeReferences(normalized));
 
   return [
     new Paragraph({
@@ -333,14 +553,21 @@ function referenceParagraphs(references: string[], editorReferenceTitle?: string
       (reference) =>
         new Paragraph({
           alignment: AlignmentType.LEFT,
-          spacing: { before: SIX_PT, after: 0, line: SINGLE_LINE },
+          // Espaçamento idêntico ao das referências da dissertação (buildReferences):
+          // linha simples + w:after=240 (12 pt) entre referências — o CPG vinha com
+          // after: 0, divergindo do tratamento unificado de NBR 6023 no projeto.
+          spacing: { before: SIX_PT, after: SINGLE_LINE, line: SINGLE_LINE },
           indent: {
             left: REFERENCE_HANGING,
             hanging: REFERENCE_HANGING,
           },
-          children: reference.runs.map((item) =>
-            referenceRunToTextRun({ ...item, bold: false }, CPG_RULES.typography.fontFamily, BODY_SIZE),
-          ),
+          children: reference.runs.length
+            ? reference.runs.map((item) =>
+                // Regra exclusiva do template CPG: títulos das obras sem negrito,
+                // mantendo itálico. UFLA/ABNT usa o destaque do normalizador.
+                referenceRunToTextRun({ ...item, bold: false }, CPG_RULES.typography.fontFamily, BODY_SIZE),
+              )
+            : [referenceRunToTextRun({ text: reference.text || " ", bold: false }, CPG_RULES.typography.fontFamily, BODY_SIZE)],
         }),
     ),
   ];
@@ -353,9 +580,11 @@ function compactFirstPage(children: CpgChild[]): CpgChild[] {
 
 function cpgResumoChildren(input: DocxGenerationInput): CpgChild[] {
   const isResumoSimples = input.fields.workType === "resumo_cpg";
+  const appliedFields = applyFieldContentSections(input.fields, [], "cpg-resumo");
+  reportExportWarnings(appliedFields.warnings, input.onWarning);
   return compactFirstPage([
     titleParagraph(input.fields.title),
-    centered(cleanMojibakeText(input.fields.author || "Autores"), true),
+    centered(cpgAuthorText(input.fields.author || "Autores"), true),
     ...affiliationParagraphs(input.fields.program, input.fields.workType),
     ...emailParagraph(input.fields.course),
     ...(isResumoSimples
@@ -392,41 +621,68 @@ function cpgResumoChildren(input: DocxGenerationInput): CpgChild[] {
   ]);
 }
 
-function cpgFullChildren(input: DocxGenerationInput): CpgChild[] {
+function cpgFullChildren(input: DocxGenerationInput): {
+  children: CpgChild[];
+  footnotes: Record<string, { children: Paragraph[] }>;
+} {
   const sanitizedEditorText = stripCpgForbiddenSections(input.editorText);
-  const blocks = parseEditorContent(sanitizedEditorText);
+  const parsedBlocks = parseEditorContent(sanitizedEditorText);
+  const footnoteDefinitions = parsedBlocks.filter((block) => block.type === "footnoteDefinition");
+  const blocks = parsedBlocks.filter((block) => block.type !== "footnoteDefinition");
   const { bodyBlocks, referenceTitle, references: editorReferences } = splitCpgReferences(blocks);
+  const footnoteIdMap = buildFootnoteIdMap(footnoteDefinitions);
+  activeCpgFootnoteIdMap = footnoteIdMap;
+  const appliedFields = applyFieldContentSections(input.fields, bodyBlocks, "cpg-full");
+  const warnings = [...appliedFields.warnings];
+  const definedFootnoteIds = new Set(footnoteIdMap.keys());
+  const missingFootnoteIds = footnoteMarkerIds(appliedFields.blocks).filter((id) => !definedFootnoteIds.has(id));
+  for (const id of missingFootnoteIds) {
+    warnings.push(`Nota de rodapé [^${id}] sem definição correspondente; chamada removida do DOCX CPG.`);
+  }
+  reportExportWarnings(warnings, input.onWarning);
   const references = [
     ...splitParagraphs(input.fields.referencias),
     ...editorReferences,
   ];
   let firstParagraphInSection = true;
 
-  return compactFirstPage([
+  const children = compactFirstPage([
     titleParagraph(input.fields.title),
-    centered(cleanMojibakeText(input.fields.author || "Autores"), true),
+    centered(cpgAuthorText(input.fields.author || "Autores"), true),
     ...affiliationParagraphs(input.fields.program, input.fields.workType),
     ...emailParagraph(input.fields.course),
     ...insetLabeledParagraph("Abstract", input.fields.abstractText, "."),
     ...insetLabeledParagraph("Keywords", input.fields.keywords, ":", true),
     ...insetLabeledParagraph("Resumo", input.fields.resumo, "."),
     ...insetLabeledParagraph("Palavras-chave", input.fields.palavrasChave, ":", true),
-    ...bodyBlocks.flatMap((block) => {
+    ...appliedFields.blocks.flatMap((block) => {
       if (block.type === "heading1" || block.type === "heading2" || block.type === "heading3") {
         firstParagraphInSection = true;
-        return blockToParagraph(block, true, input.importedTables ?? []);
+        return blockToParagraph(block, true, input.importedTables ?? [], input.importedImages ?? []);
       }
 
-      const paragraphs = blockToParagraph(block, firstParagraphInSection, input.importedTables ?? []);
+      const paragraphs = blockToParagraph(block, firstParagraphInSection, input.importedTables ?? [], input.importedImages ?? []);
       if (block.type === "paragraph") firstParagraphInSection = false;
       return paragraphs;
     }),
     ...referenceParagraphs(references, referenceTitle),
   ]);
+  return { children, footnotes: buildFootnotes(footnoteDefinitions, footnoteIdMap) };
 }
 
 function createCpgDocument(input: DocxGenerationInput): Document {
   const isResumo = input.fields.workType === "resumo_cpg";
+  let children: CpgChild[];
+  let footnotes: Record<string, { children: Paragraph[] }> = {};
+
+  if (isResumo) {
+    children = cpgResumoChildren(input);
+  } else {
+    const full = cpgFullChildren(input);
+    children = full.children;
+    footnotes = full.footnotes;
+  }
+  activeCpgFootnoteIdMap = null;
 
   return new Document({
     creator: "UFLA DOCX Academico",
@@ -436,6 +692,7 @@ function createCpgDocument(input: DocxGenerationInput): Document {
       updateFields: true,
     },
     styles: DOCUMENT_STYLES,
+    ...(Object.keys(footnotes).length ? { footnotes } : {}),
     sections: [
       {
         properties: {
@@ -454,7 +711,7 @@ function createCpgDocument(input: DocxGenerationInput): Document {
           },
           verticalAlign: VerticalAlign.TOP,
         },
-        children: isResumo ? cpgResumoChildren(input) : cpgFullChildren(input),
+        children,
       },
     ],
   });

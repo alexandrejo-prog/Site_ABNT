@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACADEMIC_PRODUCTION_INITIAL_SUPPORT_NOTICE,
   ACADEMIC_PRODUCTION_TYPE_IDS,
   ACADEMIC_PRODUCTION_TYPES,
   academicProductionTypeFor,
@@ -86,6 +87,19 @@ describe("Colecao Producao Academica UFLA", () => {
     const issues = validateWork(fields, "# 1 Introducao\nTexto.");
     expect(issues.some((i) => i.code === "ufla-collection-metodologia-required")).toBe(true);
     expect(issues.some((i) => i.code === "ufla-collection-introducao-required")).toBe(false);
+  });
+
+  it("mantém textos institucionais em UTF-8 íntegro, sem mojibake", () => {
+    const artigo = academicProductionTypeFor("artigo_cientifico_ufla");
+    expect(artigo?.label).toBe("Artigo científico UFLA");
+    expect(artigo?.recommendedSections).toContain("Introdução");
+    expect(artigo?.manualValidationNotes[0]).toContain("coleção");
+    expect(academicProductionTypeFor("patente_ufla")?.sectionAliases).toContain("reivindicações");
+    expect(ACADEMIC_PRODUCTION_INITIAL_SUPPORT_NOTICE).toContain("Coleção Produção Acadêmica");
+    for (const type of ACADEMIC_PRODUCTION_TYPES) {
+      const text = [type.label, type.description, ...type.sectionAliases, ...type.recommendedSections, ...type.manualValidationNotes].join(" ");
+      expect(text).not.toMatch(/Ã[¡-¿§£­]|â€|Â[»«]/);
+    }
   });
 
   it("campo de conteudo obrigatorio vazio gera erro mesmo com outras secoes presentes", () => {

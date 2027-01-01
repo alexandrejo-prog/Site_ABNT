@@ -172,6 +172,14 @@ export interface AcademicFields {
   /** Índice remissivo (Manual UFLA §3.1.2.4.4 / NBR 6034 — elemento opcional pós-textual, impresso após anexos). */
   indice: string;
   referencesPlacement: "bibliography" | "footnote";
+  /**
+   * Variante da dissertação "por artigos" (Manual UFLA §3, pág. 26 e §5, pág. 91):
+   * corpo organizado em artigos independentes (NBR 6022), cada um com a própria
+   * lista de "Referências"; artigos encaminhados/aceitos podem manter as normas
+   * do periódico. O exportador (estrutura pré-textual e regras) é o mesmo da
+   * dissertação — a variante só muda orientação estrutural e validações.
+   */
+  articleBasedFormat?: boolean;
   /** Texto da ficha catalográfica oficial (Manual UFLA §6.1: colar texto ou inserir imagem/PDF). */
   fichaCatalografica: string;
 }
@@ -275,6 +283,15 @@ export const UFLA_RULES = {
     paragraphFirstLineTemplateTwip: cmToTwip(1.25),
     longQuoteLeftIndentCm: 4,
     longQuoteLeftIndentTwip: cmToTwip(4),
+    // Nota descritiva da folha de rosto (Manual UFLA 3.1.2.1.1, item c):
+    // "Deve ser alinhada com recuo do meio da página para a margem direita e
+    // digitada em espaço simples". Os valores vêm do modelo oficial da UFLA
+    // (baseline artifacts/baselines/dissertacao-referencia.docx):
+    // <w:ind w:left="5388" w:right="848"/>.
+    naturezaRecuoEsquerdoCm: 9.5,
+    naturezaRecuoEsquerdoTwip: 5388,
+    naturezaRecuoDireitoCm: 1.5,
+    naturezaRecuoDireitoTwip: 848,
   },
   spacing: {
     bodyLineTwip: 360,
@@ -379,6 +396,15 @@ export function isResearchProject(workType: WorkTypeValue): boolean {
   return workType === "projeto_pesquisa";
 }
 
+/**
+ * Variante "dissertação por artigos" (Manual UFLA): o tipo de trabalho permanece
+ * "dissertacao" (exportador e regras idênticos) e esta variante é uma opção de
+ * estrutura do corpo — artigos independentes com lista de "Referências" própria.
+ */
+export function isArticleBasedDissertation(workType: WorkTypeValue, articleBasedFormat?: boolean): boolean {
+  return workType === "dissertacao" && articleBasedFormat === true;
+}
+
 export function isUflaCollectionWork(workType: WorkTypeValue): workType is UflaAcademicProductionTypeId {
   return UFLA_ACADEMIC_PRODUCTION_TYPE_IDS.includes(workType as UflaAcademicProductionTypeId);
 }
@@ -448,6 +474,7 @@ export function emptyAcademicFields(): AcademicFields {
     glossario: "",
     indice: "",
     referencesPlacement: "bibliography",
+    articleBasedFormat: false,
     fichaCatalografica: "",
   };
 }

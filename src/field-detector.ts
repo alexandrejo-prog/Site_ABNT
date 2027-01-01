@@ -224,9 +224,42 @@ function findByLabel(text: string, patterns: RegExp[]): string {
   return "";
 }
 
+/** Frases da natureza (folha de rosto ABNT/UFLA) que identificam o GRAU. */
+const NATUREZA_TESE = /\bTESE\s+APRESENTADA\b|\bT[IÍ]TULO DE DOUTOR\b|\bDOUTOR EM CIENCIAS\b/;
+const NATUREZA_DISSERTACAO = /\bDISSERTACAO\s+APRESENTADA\b|\bT[IÍ]TULO DE MESTRE\b|\bMESTRE EM CIENCIAS\b/;
+
 function detectWorkType(text: string): WorkType | "" {
   const normalized = normalizeForDetection(text);
 
+  // Relatório de qualificação segue a MESMA formatação da dissertação/tese a
+  // ser defendida (Manual UFLA §3.1.2.1.1 — natureza idêntica), logo é
+  // tratado como dissertação/tese. O grau vem da NATUREZA (folha de rosto,
+  // primeros ~2.000 caracteres): o corpo e as referências citam teses de
+  // TERCEIROS ("Tese (Doutorado em ...)") e não podem reclassificar o
+  // documento (falso positivo coberto por qualification-report-detection).
+  const preTextual = normalized.slice(0, 2000);
+  if (/\bRELATORIO DE QUALIFICACAO\b/.test(preTextual)) {
+    // Só a frase de concessão do grau conta: "para obtenção do título de
+    // Mestre/Doutor em Ciências". "Tese (Doutorado em ...)" nas REFERÊNCIAS
+    // de terceiros (mesmo nos primeiros 2.000 caracteres) é citacao, nao grau.
+    if (/\bT[IÍ]TULO DE DOUTOR\b|\bDOUTOR EM CIENCIAS\b/.test(preTextual)) return "tese";
+    return "dissertacao";
+  }
+
+  // Natureza ABNT (folha de rosto): "Dissertação apresentada ... para obtenção
+  // do título de Mestre" / "Tese apresentada ... para obtenção do título de
+  // Doutor". Menções a "TESE" no CORPO ou nas REFERÊNCIAS são citações de
+  // TERCEIROS e não reclassificam o documento.
+  const naturezaTese = preTextual.search(NATUREZA_TESE);
+  const naturezaDissertacao = preTextual.search(NATUREZA_DISSERTACAO);
+  if (naturezaDissertacao >= 0 && naturezaTese < 0) return "dissertacao";
+  if (naturezaTese >= 0 && naturezaDissertacao < 0) return "tese";
+  if (naturezaDissertacao >= 0 && naturezaTese >= 0) {
+    return naturezaDissertacao < naturezaTese ? "dissertacao" : "tese";
+  }
+
+  // Sem marca na natureza: cai para o documento inteiro (compatibilidade),
+  // mantendo a precedência de "tese" sobre "dissertacao" já existente.
   if (/\bTESE\b/.test(normalized)) return "tese";
   if (/\bDISSERTACAO\b/.test(normalized)) return "dissertacao";
   if (/\bMONOGRAFIA\b|\bTCC\b/.test(normalized)) return "monografia";
@@ -1306,7 +1339,7 @@ export function detectAcademicFieldsFromStructure(
   ]);
   fields.impactIndicators = collectPreTextualSection(structure.blocks, ["IMPACT INDICATORS"]);
   fields.listaQuadros = cleanPreTextualList(fields.listaQuadros, ["Quadro"]);
-  fields.listaGraficos = cleanPreTextualList(fields.listaGraficos, ["GrÃ¡fico", "Grafico"]);
+  fields.listaGraficos = cleanPreTextualList(fields.listaGraficos, ["Gráfico", "Grafico"]);
   fields.listaTabelas = cleanPreTextualList(fields.listaTabelas, ["Tabela"]);
 
   if (!fields.agradecimentos || !fields.listaQuadros || !fields.listaGraficos || !fields.listaSiglas) {
@@ -1333,21 +1366,21 @@ export function detectAcademicFieldsFromStructure(
     }
   }
   fields.listaQuadros = cleanPreTextualList(fields.listaQuadros, ["Quadro"]);
-  fields.listaGraficos = cleanPreTextualList(fields.listaGraficos, ["GrÃ¡fico", "Grafico"]);
+  fields.listaGraficos = cleanPreTextualList(fields.listaGraficos, ["Gráfico", "Grafico"]);
   fields.listaTabelas = cleanPreTextualList(fields.listaTabelas, ["Tabela"]);
   const convertedPdfLikely = looksLikePdfConvertedDocx(structure, lines);
   if (convertedPdfLikely && (fields.workType === "dissertacao" || fields.workType === "tese")) {
     if (!fields.indicadoresImpacto) {
       fields.indicadoresImpacto = preTextualRecoveryNotice();
-      messages.push("Indicadores de impacto parecem existir no documento convertido, mas nÃ£o foram preservados como texto editÃ¡vel.");
+      messages.push("Indicadores de impacto parecem existir no documento convertido, mas não foram preservados como texto editável.");
     }
     if (!fields.impactIndicators) {
       fields.impactIndicators = preTextualRecoveryNotice();
-      messages.push("Impact indicators parecem existir no documento convertido, mas nÃ£o foram preservados como texto editÃ¡vel.");
+      messages.push("Impact indicators parecem existir no documento convertido, mas não foram preservados como texto editável.");
     }
     if (!fields.listaSiglas) {
       fields.listaSiglas = preTextualRecoveryNotice();
-      messages.push("Lista de siglas parece existir no documento convertido, mas nÃ£o foi preservada como texto editÃ¡vel.");
+      messages.push("Lista de siglas parece existir no documento convertido, mas não foi preservada como texto editável.");
     }
   }
 

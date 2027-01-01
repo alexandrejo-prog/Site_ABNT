@@ -23,6 +23,7 @@ export const UFLA_STYLE_IDS = [
   "ufla_titulo_primario",
   "ufla_titulo_secundario",
   "ufla_titulo_terciario",
+  "ufla_titulo_duplicado",
   "ufla_corpo_texto",
   "ufla_citacao_curta",
   "ufla_citacao_longa",
@@ -140,7 +141,7 @@ export const UFLA_STYLE_DEFINITIONS: IParagraphStyleOptions[] = [
     size: BODY,
     alignment: AlignmentType.BOTH,
     spacing: { line: SINGLE, after: 180 },
-    indent: { left: UFLA_RULES.typography.longQuoteLeftIndentTwip },
+    indent: { left: UFLA_RULES.typography.naturezaRecuoEsquerdoTwip },
   }),
   // Títulos (§18 do Manual)
   uflaStyle("ufla_titulo_sem_indicativo", {
@@ -287,6 +288,16 @@ export const UFLA_STYLE_DEFINITIONS: IParagraphStyleOptions[] = [
     spacing: { before: 60, after: 120, line: SINGLE },
     indent: { left: 454, right: 454 },
   }),
+  // Títulos repetidos no corpo: mantêm o visual de título, mas não entram no
+  // sumário/TOC do Word (evita entradas duplicadas e números incoerentes).
+  uflaStyle("ufla_titulo_duplicado", {
+    name: "Título repetido no corpo — sem entrada no sumário (UFLA)",
+    basedOn: "Normal",
+    size: BODY,
+    bold: true,
+    alignment: AlignmentType.LEFT,
+    spacing: { before: UFLA_RULES.spacing.beforePrimaryTitleTwip, after: UFLA_RULES.spacing.afterPrimaryTitleTwip, line: ONE_AND_HALF },
+  }),
   // Sumário e listas (§15/§16 do Manual)
   uflaStyle("ufla_sumario_item", {
     name: "Item de sumário (UFLA)",
@@ -331,6 +342,15 @@ export const UFLA_STYLE_DEFINITIONS: IParagraphStyleOptions[] = [
 export const DOCUMENT_STYLES: IStylesOptions = {
   paragraphStyles: [
     {
+      id: "TOC",
+      name: "TOC",
+      basedOn: "Normal",
+      next: "Normal",
+      quickFormat: true,
+      run: { font: FONT, size: BODY, bold: true, color: UFLA_STYLE_BLACK },
+      paragraph: { alignment: AlignmentType.CENTER, spacing: { before: 240, after: 240, line: SINGLE } },
+    },
+    {
       id: "TOC1",
       name: "toc 1",
       basedOn: "Normal",
@@ -345,7 +365,7 @@ export const DOCUMENT_STYLES: IStylesOptions = {
       basedOn: "Normal",
       next: "Normal",
       quickFormat: true,
-      run: { font: FONT, size: BODY, bold: true, color: UFLA_STYLE_BLACK },
+      run: { font: FONT, size: BODY, bold: false, color: UFLA_STYLE_BLACK },
       paragraph: { spacing: { before: NO_SPACE, after: NO_SPACE } },
     },
     {
