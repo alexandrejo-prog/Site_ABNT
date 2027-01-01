@@ -22,6 +22,10 @@ name: Manutenção da referência PDF (Word)
 on:
   workflow_dispatch:
 
+concurrency:
+  group: pdf-reference-refresh-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   refresh-pdf-reference:
     runs-on: [self-hosted, windows, word]
@@ -87,5 +91,4 @@ jobs:
             - Revise o diff do snapshot antes de mesclar. Se a mudança NÃO for
               intencional (regressão de Word/fontes/pipeline), feche a PR e investigue
               com `npm run ufla:pdfref` localmente.
-          labels:
-            - ufla-compliance
+          labels: ufla-compliance
