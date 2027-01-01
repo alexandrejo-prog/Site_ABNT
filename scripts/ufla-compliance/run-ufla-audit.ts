@@ -19,7 +19,7 @@
  * reaproveitados automaticamente.
  */
 import { execSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -47,6 +47,7 @@ function acquireLock(): boolean {
     console.warn(`[ufla:audit] Lock órfão (PID ${pid} morto) — reaproveitando.`);
     rmSync(LOCK, { force: true });
   }
+  mkdirSync(dirname(LOCK), { recursive: true });
   writeFileSync(LOCK, String(process.pid), "utf8");
   return true;
 }
