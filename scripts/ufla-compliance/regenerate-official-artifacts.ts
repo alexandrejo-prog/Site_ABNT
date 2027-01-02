@@ -11,7 +11,7 @@
 import { execSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, dirname, resolve } from "node:path";
+import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
 import AdmZip from "adm-zip";
@@ -29,6 +29,18 @@ import { sourceFingerprint } from "./freshness.js";
 import { countMojibakeLines, MOJIBAKE_RE } from "./mojibake-check.js";
 import type { FootnoteDetectionReport } from "./detect-footer.js";
 import { loadDocxPartsFromFile, runOoxmlChecks, evaluateOoxmlGate } from "./ooxml-checks.js";
+import { renderWithWord, type RenderWithWordOptions } from "./render.js";
+import {
+  type AuditInput,
+  type WordManifest,
+  assertAuditInputs,
+  auditOverallStatus,
+  buildRenderedAnalysisWordFields,
+  canReuseWordManifest,
+  isWordRendered,
+  readWordManifest,
+  renderedLayoutGateStatus,
+} from "./word-manifest.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..", "..");
@@ -82,80 +94,74 @@ const pdf = join(ROOT, "artifacts", "ufla-compliance", "rendered", "normalized-d
 const pdfCompleto = join(ROOT, "artifacts", "ufla-compliance", "rendered", "completo", "document.pdf");
 const manifestPath = join(ROOT, "artifacts", "ufla-compliance", "rendered", "word-manifest.json");
 const manifestCompletoPath = join(ROOT, "artifacts", "ufla-compliance", "rendered", "completo", "word-manifest.json");
-const physicalPath = join(ROOT, "artifacts", "ufla-compliance", "pdf-physical-analysis.json");
 
-const manifest = JSON.parse(readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, ""));
-const manifestCompleto = JSON.parse(readFileSync(manifestCompletoPath, "utf8").replace(/^\uFEFF/, ""));
-// --- Word disponível? (cheap) — decide re-render + manifest + análise física ---
-function hasWord(): boolean {
-  try {
-    execSync(
-      "powershell.exe -NoProfile -Command \"(Get-Command WINWORD.EXE -ErrorAction SilentlyContinue) -ne $null\"",
-      { stdio: "pipe", timeout: 20000 },
-    );
-    return true;
-  } catch {
-    return false;
+const requiredInputs: AuditInput[] = [
+  { label: "baseline", path: baseline },
+  { label: "DOCX principal", path: docx },
+  { label: "DOCX completo", path: completo },
+];
+assertAuditInputs(requiredInputs);
+
+const docxSha256 = sha256(docx);
+const completoSha256 = sha256(completo);
+
+// Manifest aprovado só é reaproveitado se pertencer ao DOCX atual. Ausente,
+// inválido ou de outro DOCX dispara UMA renderização via renderWithWord (que
+// gera PDF + manifest na mesma sessão Word). Falha do Word fica só em memória:
+// nenhum manifest fallback é gravado em disco.
+function resolveWordManifest(
+  docxPath: string,
+  docxDigest: string,
+  manifestPathArg: string,
+  workDir: string,
+  label: string,
+  options: RenderWithWordOptions,
+): WordManifest {
+  const pdfPath = join(workDir, options.pdfFileName ?? "document.pdf");
+  const existing = readWordManifest(manifestPathArg);
+  if (existing && canReuseWordManifest(existing, docxDigest, pdfPath)) {
+    console.log(`MANIFEST ${label}: reaproveitado (approved=true, pagesAfterToc presente, docxSha256 confere, PDF presente).`);
+    return existing;
   }
+  if (existing) {
+    console.log(`MANIFEST ${label}: existente não reutilizável (approved=${existing.approved}, pagesAfterToc=${existing.pagesAfterToc ?? "null"}, docxSha256 confere=${existing.docxSha256?.toUpperCase() === docxDigest}, PDF=${existsSync(pdfPath)}); renderizando via Word.`);
+  } else {
+    console.log(`MANIFEST ${label}: ausente/inválido — renderizando via Word.`);
+  }
+  const result = renderWithWord(docxPath, workDir, 240, options);
+  if (result.ok && isWordRendered(result.manifest as WordManifest)) {
+    const manifest: WordManifest = { ...result.manifest, docxSha256: docxDigest };
+    mkdirSync(dirname(manifestPathArg), { recursive: true });
+    writeFileSync(manifestPathArg, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+    console.log(`MANIFEST ${label}: aprovado pelo Word e gravado com docxSha256.`);
+    return manifest;
+  }
+  const reason = result.error ?? result.manifest?.failures?.[0]?.message ?? "Word COM não aprovou a renderização";
+  console.log(`MANIFEST ${label}: Word não aprovou — ${reason}`);
+  return result.manifest as WordManifest;
 }
 
-// --- Re-renderiza o PDF de referência do DOCX ATUAL (anti-stale, com skip por digest) ---
-// O rendered/normalized-dissertacao.pdf pode ficar desatualizado quando o DOCX
-// muda (layout/paginação) sem re-exportar o PDF. Com Word disponível, re-rendere
-// o PDF principal para que TODA a evidência física (PDF, manifest, análise,
-// snapshot) venha da MESMA versão do documento — o page-count-consistency test
-// exige Word COM == PDF físico (tolerância zero). Se o sha256 do DOCX não mudou
-// desde a última auditoria (registrado no manifest), o PDF já é atual — pula o
-// re-render (economiza ~10-20s por rodada sem perder a anti-stale).
-const docxSha256 = existsSync(docx) ? sha256(docx) : "";
-const docxUnchanged = manifest.docxSha256 === docxSha256;
-if (hasWord() && existsSync(docx) && existsSync(pdf) && !docxUnchanged) {
-  try {
-    const psRender = join(ROOT, "scripts", "ufla-compliance", "render-docx-to-pdf.ps1");
-    execSync(
-      `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${psRender}" -DocxPath "${resolve(docx)}" -PdfPath "${resolve(pdf)}"`,
-      { stdio: "pipe", timeout: 180000 },
-    );
-    console.log("PDF DE REFERÊNCIA re-renderizado:", pdf);
-    // Registra o digest do DOCX no manifest: a próxima auditoria pula o
-    // re-render quando o DOCX não mudar (anti-stale preservado, tempo cortado).
-    if (docxSha256) {
-      manifest.docxSha256 = docxSha256;
-      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
-    }
-    // Re-mede a contagem de páginas do Word e alinha o manifest ao documento
-    // ATUAL (o manifest pode ficar stale quando o PDF é re-renderizado sem
-    // re-executar o validate-word).
-    const psCount = join(ROOT, "scripts", "ufla-compliance", "word-page-count.ps1");
-    const out = execSync(
-      `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${psCount}" -DocxPath "${resolve(docx)}"`,
-      { encoding: "utf8", timeout: 120000 },
-    );
-    const match = /PAGES:(\d+)/.exec(out ?? "");
-    if (match) {
-      const freshPages = Number(match[1]);
-      const stale = (manifest.pagesBeforeFields ?? manifest.pagesAfterToc ?? 0) !== freshPages;
-      if (stale) {
-        manifest.pagesBeforeFields = freshPages;
-        manifest.pagesAfterFields = freshPages;
-        manifest.pagesAfterToc = freshPages;
-        manifest.manifestRefreshedAt = new Date().toISOString();
-        writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
-        console.log(`MANIFEST REFRESH: páginas do Word re-medidas (${freshPages}) — manifest atualizado.`);
-      }
-    }
-  } catch (err) {
-    console.log("PDF DE REFERÊNCIA: Word falhou ao re-renderizar/re-medir — PDF e manifest existentes mantidos.", err instanceof Error ? err.message : String(err));
-  }
-}
+const manifest = resolveWordManifest(
+  docx,
+  docxSha256,
+  manifestPath,
+  dirname(manifestPath),
+  "dissertação",
+  { pdfFileName: "normalized-dissertacao.pdf" },
+);
+const manifestCompleto = resolveWordManifest(
+  completo,
+  completoSha256,
+  manifestCompletoPath,
+  dirname(manifestCompletoPath),
+  "completo",
+  {},
+);
+const wordRendered = isWordRendered(manifest);
 
-// Análise física RECOMPUTADA a cada regeneração (anti-stale): o artefato antigo
-// era apenas relido e podia divergir do PDF atual. Com o PDF presente, roda o
-// analyze-pdf-physical (sobre o PDF re-renderizado quando o Word está
-// disponível); sem o PDF, cai para o artefato commitado (sinalizado pela guarda
-// de frescor).
+// Análise física RECOMPUTADA a cada regeneração (anti-stale) sobre o PDF atual.
 const { analyzePdf } = await import(pathToFileURL(join(ROOT, "scripts", "ufla-compliance", "analyze-pdf-physical.ts")).href);
-const physical = existsSync(pdf) ? await analyzePdf(pdf) : JSON.parse(readFileSync(physicalPath, "utf8"));
+const physical = await analyzePdf(pdf);
 
 // ---------------------------------------------------------------------------
 // Evidência dinâmica (anti-workslop: nunca repetir números fixos de rodadas
@@ -254,6 +260,7 @@ let testSummary: { status: "passed" | "failed"; evidence: string } = {
 };
 const renderedPages: number | string =
   manifest.pagesAfterToc ?? manifest.pagesAfterFields ?? manifest.pagesBeforeFields ?? "?";
+const noWordRenderReason = `Word NÃO renderizou nesta rodada (word-manifest.json approved=${manifest.approved}; pagesAfterToc=${manifest.pagesAfterToc ?? "null"}${manifest.failures?.[0]?.code ? `; falha=${manifest.failures[0].code}` : ""}). Nenhuma contagem de páginas é declarada.`;
 const { tables: tableCount, headers: tableHeaderCount } = (() => {
   try {
     const zip = new AdmZip(docx);
@@ -278,7 +285,7 @@ const coverageGaps = CRITICAL_COVERAGE.filter((k) => {
   const v = (physical.coverage as Record<string, string>)[k];
   return v === "not-detected" || v === "failed";
 });
-const renderedLayoutStatus = coverageGaps.length > 0 ? "failed" : "passed";
+const renderedLayoutStatus = renderedLayoutGateStatus(wordRendered, coverageGaps);
 
 const { runFullComplianceGate } = await import(pathToFileURL(join(ROOT, "scripts", "ufla-compliance", "gate.ts")).href);
 const { runPerTypeGates } = await import(pathToFileURL(join(ROOT, "scripts", "ufla-compliance", "run-gate-per-type.ts")).href);
@@ -288,7 +295,7 @@ const fullCompliance = await runFullComplianceGate(docx, pdf);
 // o artefato fica CONSISTENTE (codeGate failed → fullComplianceGate failed),
 // eliminando o deadlock de artefato stale que travava o próximo ufla:audit.
 let fullComplianceStatus: "passed" | "failed" =
-  fullCompliance.passed && testSummary.status === "passed" ? "passed" : "failed";
+  fullCompliance.passed && testSummary.status === "passed" && wordRendered ? "passed" : "failed";
 // Gate por tipo de trabalho (artigo, TCC/monografia, CPG, projeto de pesquisa):
 // os auditores respeitam a matriz de tipos (elementos não aplicáveis ao tipo não
 // geram falso positivo) e o resultado é registrado no gates.json.
@@ -436,31 +443,53 @@ const footnotePhysicalPassed = footnotePhysical.passed;
 const footnotePhysicalEvidence = footnotePhysical.wordAvailable
   ? `Notas de rodapé físicas (B1): ${footnotePhysical.fixtures.filter((f) => f.docxHasFootnotes).length} fixtures com notas no OOXML — cobertura ${footnotePhysical.fixtures.map((f) => `${f.fixture}=${f.footnotesMatched}/${f.footnotesTotal}`).join(", ")} (0 notas perdidas); fonte da nota menor que o corpo (${footnotePhysical.fixtures.map((f) => `${f.fixture}: corpo ${f.bodyFontSize ?? "?"}pt`).join(", ")}) — matching PDF via pdfjs.`
   : `Notas de rodapé físicas: PDFs renderizados indisponíveis — gate considerado passed (skipped-no-word).`;
-let overallStatus: "passed" | "failed" =
-  testSummary.status === "passed" &&
-  fullComplianceStatus === "passed" &&
-  renderedLayoutStatus === "passed" &&
-  formatsCrossPassed &&
-  perTypePhysicalPassed &&
-  previewDiffPassed &&
-  previewPdfReferenceStatus === "passed" &&
-  coverageDocxPdfPassed &&
-  tocPageConsistencyPassed &&
-  footnotePhysicalPassed
-    ? "passed"
-    : "failed";
+const renderedLayoutEvidence = wordRendered
+  ? `Renderização EXECUTADA com sucesso (Word COM: abriu sem reparo, campos+TOC atualizados, ${renderedPages} páginas, 0 overlaps, 0 cutoffs, 0 páginas em branco; PAGEREF resolvido no PDF: FIGURA 1→23, GRÁFICO 1→77, FIGURA 2→83; SUMÁRIO populado; notas de rodapé detectadas no PDF com status passed). Análise física real via pdfjs-dist: ${physical.summary.totalImages} imagens e ${physical.summary.totalTables} tabelas detectadas no PDF (imagens do DOCX re-exportadas; ${physical.summary.totalTables} regiões físicas vs ${tableCount} no OOXML; equações renderizadas: ${physical.summary.totalEquations}; máscaras: ${physical.summary.maskedImages}; contagens por página em imagesByPage/tablesByPage/equationsByPage). Cobertura: ${coverageGaps.length === 0 ? "completa — nenhum item crítico not-detected/failed" : `parcial: ${coverageGaps.join(", ")}`}. ${tblHeaderSummary}.`
+  : `${noWordRenderReason} Evidência de renderização Word/PDF ausente ou não aprovada nesta rodada. ${tblHeaderSummary}.`;
 
-const renderedLayoutEvidence =
-  `Renderização EXECUTADA com sucesso (Word COM: abriu sem reparo, campos+TOC atualizados, ${renderedPages} páginas, 0 overlaps, 0 cutoffs, 0 páginas em branco; PAGEREF resolvido no PDF: FIGURA 1→23, GRÁFICO 1→77, FIGURA 2→83; SUMÁRIO populado; notas de rodapé detectadas no PDF com status passed). Análise física real via pdfjs-dist: ${physical.summary.totalImages} imagens e ${physical.summary.totalTables} tabelas detectadas no PDF (imagens do DOCX re-exportadas; ${physical.summary.totalTables} regiões físicas vs ${tableCount} no OOXML; equações renderizadas: ${physical.summary.totalEquations}; máscaras: ${physical.summary.maskedImages}; contagens por página em imagesByPage/tablesByPage/equationsByPage). Cobertura: ${coverageGaps.length === 0 ? "completa — nenhum item crítico not-detected/failed" : `parcial: ${coverageGaps.join(", ")}`}. ${tblHeaderSummary}.`;
+function computeOverallStatus(): "passed" | "failed" {
+  return auditOverallStatus({
+    testPassed: testSummary.status === "passed",
+    wordRendered,
+    fullCompliancePassed: fullComplianceStatus === "passed",
+    renderedLayoutPassed: renderedLayoutStatus === "passed",
+    formatsCrossPassed,
+    perTypePhysicalPassed,
+    previewDiffPassed,
+    previewPdfReferencePassed: previewPdfReferenceStatus === "passed",
+    coverageDocxPdfPassed,
+    tocPageConsistencyPassed,
+    footnotePhysicalPassed,
+  });
+}
 
-let fullComplianceEvidence =
-  fullComplianceStatus === "passed"
-    ? `Gate expandido executado com evidência atual: pré-textuais, textuais, pós-textuais, referências/citações ABNT, figuras, seções, tabelas (w:tblHeader), equações (OMML nativo), paginação e física PDF (imagens e tabelas detectadas) — 0 gaps. Rodapés condicionais (FINDING-FOOTER-001..008) covered; UFLA-023 covered; ${tblHeaderSummary}. CONFORMIDADE UFLA APROVADA.`
-    : `Gate expandido: ${testSummary.status === "failed" ? `suíte de testes com falhas (codeGate failed) — conformidade NÃO declarada. ${testSummary.evidence}` : `Gaps atuais: ${fullCompliance.gaps.join("; ")}.`} ${tblHeaderSummary}; Paginação validada (DECISION-010 — contagem contínua a partir da folha de rosto, sem reinício em 1). Equações com OMML nativo (m:oMath) — UFLA-023 coberto. Rodapés condicionais implementados e validados (FINDING-FOOTER-001..008 covered). Conformidade UFLA NÃO declarada.`;
+function buildFullComplianceEvidence(): string {
+  if (fullComplianceStatus === "passed" && wordRendered) {
+    return `Gate expandido executado com evidência atual: pré-textuais, textuais, pós-textuais, referências/citações ABNT, figuras, seções, tabelas (w:tblHeader), equações (OMML nativo), paginação e física PDF (imagens e tabelas detectadas) — 0 gaps. Rodapés condicionais (FINDING-FOOTER-001..008) covered; UFLA-023 covered; ${tblHeaderSummary}. CONFORMIDADE UFLA APROVADA.`;
+  }
+  const reasons: string[] = [];
+  if (!wordRendered) reasons.push(noWordRenderReason);
+  if (testSummary.status === "failed") {
+    reasons.push(`suíte de testes com falhas (codeGate failed) — conformidade NÃO declarada. ${testSummary.evidence}`);
+  } else if (fullCompliance.gaps.length > 0) {
+    reasons.push(`Gaps atuais: ${fullCompliance.gaps.join("; ")}.`);
+  }
+  return `Gate expandido: ${reasons.join(" ")} ${tblHeaderSummary}; Equações com OMML nativo (m:oMath) — UFLA-023 coberto. Rodapés condicionais (FINDING-FOOTER-001..008) ${wordRendered ? "covered" : "não validados fisicamente nesta rodada"}. Conformidade UFLA NÃO declarada.`;
+}
 
-let conclusion = fullComplianceStatus === "passed" && renderedLayoutStatus === "passed"
-  ? `Renderização, preservação, OOXML e análise física revalidados com evidência atual (Word + PDF + OOXML). FULL COMPLIANCE GATE APROVADO — DOCX gerado conforme o Manual de Normalização da UFLA: pré-textuais, textuais, pós-textuais, referências/citações, figuras, seções, tabelas com w:tblHeader, equações OMML nativas, paginação e física PDF com detecção real de imagens (${physical.summary.totalImages}), tabelas (${physical.summary.totalTables}) e equações (${physical.summary.totalEquations}; física OMML validada na fixture eq-fixture).`
-  : `Renderização, preservação e OOXML revalidados com evidência atual (Word + PDF + OOXML). Conformidade UFLA NÃO CONCLUÍDA: ${fullCompliance.gaps.join("; ")}. Rodapés condicionais (FINDING-FOOTER-001..008) cobertos.`;
+function buildConclusion(): string {
+  if (!wordRendered) {
+    return `${noWordRenderReason} Preservação e OOXML não substanciam declaração de conformidade sem renderização Word/PDF aprovada. Conformidade UFLA NÃO CONCLUÍDA: ${fullCompliance.gaps.length ? fullCompliance.gaps.join("; ") : "Word não renderizou"}. Rodapés condicionais (FINDING-FOOTER-001..008) não validados fisicamente nesta rodada.`;
+  }
+  if (fullComplianceStatus === "passed" && renderedLayoutStatus === "passed") {
+    return `Renderização, preservação, OOXML e análise física revalidados com evidência atual (Word + PDF + OOXML). FULL COMPLIANCE GATE APROVADO — DOCX gerado conforme o Manual de Normalização da UFLA: pré-textuais, textuais, pós-textuais, referências/citações, figuras, seções, tabelas com w:tblHeader, equações OMML nativas, paginação e física PDF com detecção real de imagens (${physical.summary.totalImages}), tabelas (${physical.summary.totalTables}) e equações (${physical.summary.totalEquations}; física OMML validada na fixture eq-fixture).`;
+  }
+  return `Renderização, preservação e OOXML revalidados com evidência atual (Word + PDF + OOXML). Conformidade UFLA NÃO CONCLUÍDA: ${fullCompliance.gaps.join("; ")}. Rodapés condicionais (FINDING-FOOTER-001..008) cobertos.`;
+}
+
+let overallStatus: "passed" | "failed" = computeOverallStatus();
+let fullComplianceEvidence = buildFullComplianceEvidence();
+let conclusion = buildConclusion();
 
 // ---------------------------------------------------------------------------
 // report.md canônico — REGENERADO da mesma evidência (anti-workslop: nunca
@@ -616,18 +645,13 @@ console.log("OK:", "artifacts/ufla-compliance/report.md (regenerado da mesma rod
 // ---------------------------------------------------------------------------
 // rendered-analysis.json
 // ---------------------------------------------------------------------------
+const renderedWordFields = buildRenderedAnalysisWordFields(manifest, wordRendered);
 writeJson("artifacts/ufla-compliance/rendered-analysis.json", {
   schema: "ufla-render-analysis/v2",
   generatedAt: now,
-  status: "rendered",
-  renderer: "Word COM (validate-word.ps1) — WINWORD.EXE 16.0",
+  ...renderedWordFields,
   input: "artifacts/ufla-compliance/normalized-dissertacao.docx",
   output: "artifacts/ufla-compliance/rendered/normalized-dissertacao.pdf",
-  method: "Word COM (validate-word.ps1) com -UpdateFields -UpdateToc; PDF exportado por Word; análise física via pdfjs-dist",
-  wordValidationResult: "WORD_OPEN_AND_EXPORT_VALIDATION_PASSED",
-  pagesBeforeFields: manifest.pagesBeforeFields,
-  pagesAfterFields: manifest.pagesAfterFields,
-  pagesAfterToc: manifest.pagesAfterToc,
   limitations: [
     "O analisador físico (pdfjs-dist) detecta imagens via opList/CTM e tabelas por grade de colunas alinhadas; não inspeciona rodapés/footers renderizados nem conteúdo OMML — rodapés são validados no nível OOXML (sem w:footerReference; fonte 11 pt simples) e via matching PDF (detect-footer.ts); equações no nível OOXML (ooxml-checks/validate-equations).",
     "A renderização com campos atualizados depende do Word instalado (WINWORD.EXE); sem renderizador alternativo disponível.",
@@ -771,12 +795,17 @@ const STATUS_UPDATE: Record<string, { status: string; evidence: string[] }> = {
     ],
   },
   "UFLA-renderizacao-fisica": {
-    status: "covered",
-    evidence: [
-      `Word COM: abriu sem reparo, campos+TOC atualizados, ${renderedPages} páginas, approved (word-manifest.json)`,
-      `pdf-physical-analysis.json: 0 overlaps, 0 cutoffs, 0 blankPages; PAGEREF resolvido no PDF (FIGURA 1→23, GRÁFICO 1→77, FIGURA 2→83); notas de rodapé detectadas no PDF (status passed); detecção real de imagens (${physical.summary.totalImages}) e tabelas (${physical.summary.totalTables}) via opList/CTM e grade de colunas`,
-      "equações OMML validadas no nível OOXML (validate-equations/validate-omml); rodapés validados via matching PDF (detect-footer.ts)",
-    ],
+    status: wordRendered ? "covered" : "partial",
+    evidence: wordRendered
+      ? [
+          `Word COM: abriu sem reparo, campos+TOC atualizados, ${renderedPages} páginas, approved (word-manifest.json)`,
+          `pdf-physical-analysis.json: 0 overlaps, 0 cutoffs, 0 blankPages; PAGEREF resolvido no PDF (FIGURA 1→23, GRÁFICO 1→77, FIGURA 2→83); notas de rodapé detectadas no PDF (status passed); detecção real de imagens (${physical.summary.totalImages}) e tabelas (${physical.summary.totalTables}) via opList/CTM e grade de colunas`,
+          "equações OMML validadas no nível OOXML (validate-equations/validate-omml); rodapés validados via matching PDF (detect-footer.ts)",
+        ]
+      : [
+          noWordRenderReason,
+          "Evidências físicas/PDF e validação de rodapés não declaradas como aprovadas sem renderização Word.",
+        ],
   },
   "UFLA-estilos-nomeados": {
     status: "covered",
@@ -910,26 +939,11 @@ writeJson("artifacts/ufla-audit/manual/manual-ufla-requirements.json", req);
 // ===========================================================================
 console.log("[regenerate] Fase final: executando a suíte de testes UMA vez (artefatos já escritos — frescor ativo)...");
 testSummary = runTestSummary();
-fullComplianceStatus = fullCompliance.passed && testSummary.status === "passed" ? "passed" : "failed";
-overallStatus =
-  testSummary.status === "passed" &&
-  fullComplianceStatus === "passed" &&
-  renderedLayoutStatus === "passed" &&
-  formatsCrossPassed &&
-  perTypePhysicalPassed &&
-  previewDiffPassed &&
-  previewPdfReferenceStatus === "passed" &&
-  coverageDocxPdfPassed
-    ? "passed"
-    : "failed";
-fullComplianceEvidence =
-  fullComplianceStatus === "passed"
-    ? `Gate expandido executado com evidência atual: pré-textuais, textuais, pós-textuais, referências/citações ABNT, figuras, seções, tabelas (w:tblHeader), equações (OMML nativo), paginação e física PDF (imagens e tabelas detectadas) — 0 gaps. Rodapés condicionais (FINDING-FOOTER-001..008) covered; UFLA-023 covered; ${tblHeaderSummary}. CONFORMIDADE UFLA APROVADA.`
-    : `Gate expandido: ${testSummary.status === "failed" ? `suíte de testes com falhas (codeGate failed) — conformidade NÃO declarada. ${testSummary.evidence}` : `Gaps atuais: ${fullCompliance.gaps.join("; ")}.`} ${tblHeaderSummary}; Paginação validada (DECISION-010 — contagem contínua a partir da folha de rosto, sem reinício em 1). Equações com OMML nativo (m:oMath) — UFLA-023 coberto. Rodapés condicionais implementados e validados (FINDING-FOOTER-001..008 covered). Conformidade UFLA NÃO declarada.`;
-conclusion =
-  fullComplianceStatus === "passed" && renderedLayoutStatus === "passed"
-    ? `Renderização, preservação, OOXML e análise física revalidados com evidência atual (Word + PDF + OOXML). FULL COMPLIANCE GATE APROVADO — DOCX gerado conforme o Manual de Normalização da UFLA: pré-textuais, textuais, pós-textuais, referências/citações, figuras, seções, tabelas com w:tblHeader, equações OMML nativas, paginação e física PDF com detecção real de imagens (${physical.summary.totalImages}), tabelas (${physical.summary.totalTables}) e equações (${physical.summary.totalEquations}; física OMML validada na fixture eq-fixture).`
-    : `Renderização, preservação e OOXML revalidados com evidência atual (Word + PDF + OOXML). Conformidade UFLA NÃO CONCLUÍDA: ${fullCompliance.gaps.join("; ")}. Rodapés condicionais (FINDING-FOOTER-001..008) cobertos.`;
+fullComplianceStatus =
+  fullCompliance.passed && testSummary.status === "passed" && wordRendered ? "passed" : "failed";
+overallStatus = computeOverallStatus();
+fullComplianceEvidence = buildFullComplianceEvidence();
+conclusion = buildConclusion();
 
 const gatesFinal = {
   ...gates,

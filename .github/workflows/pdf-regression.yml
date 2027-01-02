@@ -23,6 +23,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: pdf-reference-${{ github.event.pull_request.number || github.ref }}
+  # Runner self-hosted com Word COM: não cancelar job em execução no meio de uma
+  # sessão Word (evita WINWORD.EXE órfão). Execuções antigas terminam normalmente.
+  cancel-in-progress: false
+
 jobs:
   pdf-reference:
     runs-on: [self-hosted, windows, word]
