@@ -50,11 +50,13 @@ async function main(): Promise<void> {
     if (!r.passed) failures.push(`Gate ${formatId}: ${r.gaps.join("; ")}`);
   }
 
-  // 3) Física PDF por tipo — sem Word no CI: todos os tipos ficam skipped-no-word
-  //    e o gate passa de forma graciosa (sem PDF não há o que analisar).
+  // 3) Física PDF por tipo — sem Word no CI: skipped-no-word é estado
+  //    EXPLÍCITO NÃO APROVADO; ausência de PDF/Word não pode virar passed.
   const perTypePhysical = await runPerTypePhysical();
   if (!perTypePhysical.wordAvailable) {
-    console.log("CI: Word indisponível — física PDF por tipo saltada (skipped-no-word), gate passed.");
+    const msg = "Física PDF por tipo: Word indisponível — skipped-no-word; conformidade física NÃO aprovada.";
+    console.log(`CI: ${msg}`);
+    failures.push(msg);
   } else if (!perTypePhysical.passed) {
     failures.push(`Física PDF por tipo: ${perTypePhysical.failures.join("; ")}`);
   }
@@ -83,13 +85,16 @@ async function main(): Promise<void> {
   } else {
     pdfCoherenceFailures.push("snapshot de paginação não encontrado — rode o regenerate local com Word para criá-lo.");
   }
+  const previewPdfReferenceStatus = perTypePhysical.wordAvailable ? "coherence-verified" : "skipped-no-word";
+  if (!perTypePhysical.wordAvailable) {
+    failures.push("Referência do PDF do Word: skipped-no-word — Word indisponível; gate NÃO aprovado.");
+  }
   if (pdfCoherenceFailures.length > 0) failures.push(`Referência PDF commitada: ${pdfCoherenceFailures.join("; ")}`);
 
   // 6) Frescor dos artefatos (WORKSLOP-003): se a fonte mudou desde a última
   //    regeneração sem re-auditoria, a evidência está desatualizada. artifacts/
-  //    é gitignored e só existe onde o ufla:audit rodou (máquina com Word); no
-  //    CI sem artefatos a checagem é skipped (nada a validar), como os demais
-  //    gates word-dependentes. ONDE O ARTEFATO EXISTE, a checagem é ESTRITA.
+  //    é gitignored e só existe onde o ufla:audit rodou (máquina com Word);
+  //    ausência ou ilegibilidade FALHAM explicitamente (não há skip aprovado).
   const artifactChecks: Array<{ artifact: string; fresh: boolean; failures: string[] }> = [];
   for (const rel of [
     "artifacts/ufla-audit/gates.json",
@@ -98,7 +103,11 @@ async function main(): Promise<void> {
   ]) {
     const path = join(ROOT, rel);
     if (!existsSync(path)) {
-      artifactChecks.push({ artifact: rel, fresh: true, failures: [`${rel}: ausente (artifacts/ gitignored) — checagem skipped no CI sem Word.`] });
+      artifactChecks.push({
+        artifact: rel,
+        fresh: false,
+        failures: [`${rel}: ausente — rode npm run ufla:audit nesta máquina com Word; ausência não é aprovada como skipped.`],
+      });
       continue;
     }
     try {
@@ -134,13 +143,16 @@ async function main(): Promise<void> {
     perTypePhysical: {
       wordAvailable: perTypePhysical.wordAvailable,
       rendered: Object.keys(perTypePhysical.rendered).length,
-      passed: perTypePhysical.passed,
+      status: !perTypePhysical.wordAvailable ? "skipped-no-word" : perTypePhysical.passed ? "passed" : "failed",
+      passed: perTypePhysical.wordAvailable && perTypePhysical.passed,
     },
     previewSnapshot: { passed: previewSnapshot.passed },
     previewPdfReference: {
-      status: "skipped-no-word",
-      evidence:
-        "Referência do PDF do Word não re-verificável no CI (sem Word) — o gate roda na máquina com Word (regenerate) comparando a renderização atual com a referência commitada; aqui valida-se apenas a coerência da referência (páginas × numeração × assinaturas) e o digest do DOCX cobre o lado gerado.",
+      status: previewPdfReferenceStatus,
+      passed: perTypePhysical.wordAvailable && pdfCoherenceFailures.length === 0,
+      evidence: perTypePhysical.wordAvailable
+        ? "Word disponível: referência do PDF commitada coerente (páginas × numeração × assinaturas) e coerência OOXML↔referência validada; a re-renderização completa roda em check-pdf-reference/ufla:audit."
+        : "Word indisponível — referência do PDF do Word NÃO validada (skipped-no-word); gate não aprovado.",
       coherent: pdfCoherenceFailures.length === 0,
     },
     artifactFreshness: {

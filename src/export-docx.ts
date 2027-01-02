@@ -25,15 +25,19 @@ import type { IParagraphOptions, ISectionOptions } from "docx";
 import "./docx-toc-field-patch";
 import { pageMargins, ibgeTable, BODY_SIZE, SINGLE_LINE, ONE_AND_HALF_LINE, BLACK, AUTHOR_SIZE as COVER_AUTHOR_SIZE, TITLE_SIZE as COVER_TITLE_SIZE, unnumberedTitle, pageNumberHeader as sharedPageNumberHeader, referenceRunToTextRun, dedupeReferences, sortReferencesByAuthorKey } from "./docx-shared";
 import { DOCUMENT_STYLES } from "./docx-styles";
-import { AcademicFields, UFLA_RULES } from "./ufla-rules";
+import { AcademicFields, isArticleBasedDissertation, UFLA_RULES } from "./ufla-rules";
+import { normalizeSemicolonKeywords } from "./keyword-normalizer";
 import { isValidImageBytes } from "./image-asset-utils";
 import { ACADEMIC_PRODUCTION_TYPE_IDS } from "./academic-production-types";
+import { FIELD_LABELS } from "./app-constants";
 import { getWorkTypeRequirements } from "./work-type-requirements";
 import { normalizeReferences } from "./references-normalizer";
 import { buildFlowingImpactText } from "./impact-indicators";
 import { normalizeForDetection } from "./word-structure-extractor";
-import { cleanMojibakeText, clearXrefRegistry, detectCaption, detectTabbedTableBlock, OMML_CONTENT_TOKEN_PATTERN, ommlContentTokenDecode, rawOmmlMarkerParagraph, registerXrefResolver, resolveXrefTarget, sectionBookmarkId, sourceParagraph, splitParagraphs, tabbedTableBlock, tokenizeMarkup, type CaptionKind, type XrefResolver } from "./docx-render-core";
+import { formatUflaPpgProgram } from "./ufla-ppg-programs";
+import { cleanMojibakeText, clearXrefRegistry, detectCaption, detectTabbedTableBlock, OMML_CONTENT_TOKEN_PATTERN, ommlContentTokenDecode, rawOmmlMarkerParagraph, registerXrefResolver, resetCaptionNumericId, resolveXrefTarget, sectionBookmarkId, sourceParagraph, splitParagraphs, tableBordersForCaption, tabbedTableBlock, tokenizeMarkup, type CaptionKind, type XrefResolver } from "./docx-render-core";
 import { ImportedDocumentImage, IMPORTED_IMAGE_MARKER_PATTERN } from "./imported-images";
+import { fitImageSize } from "./image-size";
 import { ImportedTable, IMPORTED_TABLE_MARKER_PATTERN, buildStructuredTextFromTable } from "./imported-tables";
 
 export type EditorBlockType =
@@ -58,6 +62,8 @@ export interface EditorBlock {
   text: string;
   /** OMML cru de uma equação importada de DOCX (token `\uF001OMML:...` no rascunho). */
   ommlXml?: string;
+  /** Título centralizado (ex.: "REFERÊNCIAS" de cada artigo da dissertação por artigos — Manual §5: título em maiúsculas, centralizado e negrito). */
+  centeredTitle?: boolean;
 }
 
 export interface DocxLogoAsset {
@@ -74,6 +80,8 @@ export interface DocxGenerationInput {
   fichaCatalograficaImage?: DocxLogoAsset;
   importedImages?: ImportedDocumentImage[];
   importedTables?: ImportedTable[];
+  /** Recebe avisos estruturados de campos não aplicáveis ao formato (opcional). */
+  onWarning?: (message: string) => void;
 }
 
 interface ScheduleRow {
@@ -581,6 +589,25 @@ export function extractReferencesFromText(text: string): { cleaned: string; refe
   return { cleaned: cleanedLines.join("\n"), references };
 }
 
+// Linha de palavras-chave/keywords escrita no corpo (ex.: dentro de um artigo da
+// dissertação por artigos — Manual UFLA Figuras 3.13/3.14). Reconhecida e
+// renderizada com o MESMO formato da linha pré-textual: rótulo em negrito,
+// espaçamento simples, sem recuo de primeira linha e justificada.
+const BODY_KEYWORDS_LINE_RE = /^(Palavras-chave|Palabras clave|Mots-clés|Keywords)\s*:\s*(.*)$/is;
+
+function bodyKeywordsParagraph(label: string, value: string): Paragraph {
+  return new Paragraph({
+    style: "ufla_palavras_chave",
+    alignment: AlignmentType.BOTH,
+    spacing: { line: SINGLE_LINE, after: UFLA_RULES.spacing.afterParagraphTwip },
+    indent: { firstLine: 0 },
+    children: [
+      new TextRun({ text: `${label}: `, bold: true }),
+      new TextRun({ text: ensureTrailingPeriod(normalizeSemicolonKeywords(cleanMojibakeText(value))) }),
+    ],
+  });
+}
+
 function textParagraph(text: string, options: Partial<IParagraphOptions> = {}): Paragraph {
   return new Paragraph({
     alignment: AlignmentType.BOTH,
@@ -599,6 +626,18 @@ function simpleParagraph(text: string, options: Partial<IParagraphOptions> = {})
     children: textRunsFromMarkup(text || " "),
     ...options,
   });
+}
+
+function bodyContentParagraphs(value: string): Paragraph[] {
+  return splitParagraphs(value).map((line) => textParagraph(line));
+}
+
+const DEFAULT_SOURCE_TEXT = "Fonte: elaborado pelo autor.";
+
+function normalizeFonteText(value: string): string {
+  const cleaned = cleanMojibakeText(value).trim();
+  if (!cleaned) return DEFAULT_SOURCE_TEXT;
+  return /^Fonte\s*:/i.test(cleaned) ? cleaned : `Fonte: ${cleaned}`;
 }
 
 function centeredParagraph(
@@ -954,6 +993,10 @@ export function importedImageParagraph(
   const result: Paragraph[] = [];
 
   if (image.data?.byteLength) {
+    // Manual UFLA §3.2.9: a imagem deve ser inserida MANTENDO A PROPORÇÃO
+    // ORIGINAL e com no máximo 15 cm de largura. `fitImageSize` usa as
+    // dimensões declaradas ou lê os cabeçalhos PNG/JPEG/GIF dos bytes.
+    const size = fitImageSize(image, image.data);
     result.push(
       new Paragraph({
         alignment: AlignmentType.CENTER,
@@ -962,8 +1005,8 @@ export function importedImageParagraph(
           new ImageRun({
             data: image.data,
             transformation: {
-              width: image.width ?? 420,
-              height: image.height ?? 260,
+              width: size.width,
+              height: size.height,
             },
             altText: {
               title: image.caption || image.fileName || image.id,
@@ -982,6 +1025,7 @@ export function importedImageParagraph(
     );
   }
 
+  let hasSource = false;
   if (image.caption) {
     const captionText = cleanMojibakeText(image.caption);
     const fonteMatch = captionText.match(/^(.*?)(\s*Fonte:.*)$/is);
@@ -992,6 +1036,7 @@ export function importedImageParagraph(
         bookmarkedCaptionParagraph(captionPart, "illustration", captionBookmarkId(captionText)),
       );
       result.push(sourceParagraph(fontePart, "illustration"));
+      hasSource = true;
     } else {
       result.push(
         bookmarkedCaptionParagraph(captionText, "illustration", captionBookmarkId(captionText)),
@@ -1000,7 +1045,12 @@ export function importedImageParagraph(
   }
 
   if (image.source) {
-    result.push(sourceParagraph(cleanMojibakeText(image.source)));
+    result.push(sourceParagraph(normalizeFonteText(image.source), "illustration"));
+    hasSource = true;
+  }
+
+  if (image.caption && !hasSource) {
+    result.push(sourceParagraph(DEFAULT_SOURCE_TEXT, "illustration"));
   }
 
   return result;
@@ -1119,6 +1169,7 @@ export function semanticReconstructedTableParagraph(table: ImportedTable): Array
 
   const widths = reconstructedColumnWidths(table);
   const result: Array<Paragraph | Table> = [];
+  let hasExplicitSource = Boolean(table.source || reconstructed.source);
 
   if (table.caption || reconstructed.caption) {
     const captionCleaned = cleanMojibakeText(table.caption || reconstructed.caption || "");
@@ -1126,6 +1177,7 @@ export function semanticReconstructedTableParagraph(table: ImportedTable): Array
     if (fonteMatch) {
       result.push(bookmarkedCaptionParagraph(fonteMatch[1].trim(), "table", captionBookmarkId(captionCleaned)));
       result.push(sourceParagraph(fonteMatch[2].trim(), "table"));
+      hasExplicitSource = true;
     } else {
       result.push(bookmarkedCaptionParagraph(captionCleaned, "table", captionBookmarkId(captionCleaned)));
     }
@@ -1193,14 +1245,9 @@ export function semanticReconstructedTableParagraph(table: ImportedTable): Array
   result.push(
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
-      borders: {
-        top: SOLID_BORDER,
-        bottom: SOLID_BORDER,
-        left: SOLID_BORDER,
-        right: SOLID_BORDER,
-        insideHorizontal: SOLID_BORDER,
-        insideVertical: SOLID_BORDER,
-      },
+      // Manual UFLA 3.2.10: `Tabela <n>` sai aberta lateralmente com traço
+      // duplo em topo/rodapé; `Quadro <n>` (ou sem rótulo) fica fechado.
+      borders: tableBordersForCaption(table.caption ?? "", "auto", SOLID_BORDER),
       rows: [...(headerRow ? [headerRow] : []), ...bodyRows],
     }),
   );
@@ -1210,21 +1257,16 @@ export function semanticReconstructedTableParagraph(table: ImportedTable): Array
       new Paragraph({
         alignment: AlignmentType.LEFT,
         spacing: { before: 120, after: 120, line: SINGLE_LINE },
-        children: [new TextRun({ text: cleanMojibakeText(table.source || reconstructed.source || ""), font: UFLA_RULES.typography.fontFamily, size: SOURCE_FONT_SIZE, color: BLACK })],
+        children: [new TextRun({ text: normalizeFonteText(table.source || reconstructed.source || ""), font: UFLA_RULES.typography.fontFamily, size: SOURCE_FONT_SIZE, color: BLACK })],
       }),
     );
+  } else if (!hasExplicitSource) {
+    result.push(sourceParagraph(DEFAULT_SOURCE_TEXT, "table"));
   }
 
-  const warning = reconstructed.warnings[0] || table.layoutWarning;
-  if (warning) {
-    result.push(
-      new Paragraph({
-        alignment: AlignmentType.LEFT,
-        spacing: { before: 120, after: 120, line: SINGLE_LINE },
-        children: [new TextRun({ text: cleanMojibakeText(warning), italics: true, font: UFLA_RULES.typography.fontFamily, size: BODY_SIZE, color: BLACK })],
-      }),
-    );
-  }
+  // AVISO INTERNO DE IMPORTAÇÃO (reconstr.warnings / table.layoutWarning):
+  // deliberadamente NÃO renderizado no DOCX final — é orientação para a tela de
+  // importação, não conteúdo do trabalho acadêmico.
 
   return result;
 }
@@ -1238,12 +1280,14 @@ export function importedTableParagraph(table: ImportedTable | undefined): Array<
 
   if (table.status === "rendered-as-structured-text") {
     const result: Array<Paragraph | Table> = [];
+    let hasExplicitSource = Boolean(table.source);
     if (table.caption) {
       const captionCleaned = cleanMojibakeText(table.caption);
       const fonteMatch = captionCleaned.match(/^(.*?)(\s*Fonte:.*)$/is);
       if (fonteMatch) {
         result.push(bookmarkedCaptionParagraph(fonteMatch[1].trim(), "table", captionBookmarkId(captionCleaned)));
         result.push(sourceParagraph(fonteMatch[2].trim(), "table"));
+        hasExplicitSource = true;
       } else {
         result.push(bookmarkedCaptionParagraph(captionCleaned, "table", captionBookmarkId(captionCleaned)));
       }
@@ -1275,7 +1319,7 @@ export function importedTableParagraph(table: ImportedTable | undefined): Array<
           spacing: { before: 120, after: 120, line: SINGLE_LINE },
           children: [
             new TextRun({
-              text: cleanMojibakeText(table.source),
+              text: normalizeFonteText(table.source),
               font: UFLA_RULES.typography.fontFamily,
               size: SOURCE_FONT_SIZE,
               color: BLACK,
@@ -1283,25 +1327,15 @@ export function importedTableParagraph(table: ImportedTable | undefined): Array<
           ],
         }),
       );
+    } else if (!hasExplicitSource) {
+      result.push(sourceParagraph(DEFAULT_SOURCE_TEXT, "table"));
     }
 
-    if (table.layoutWarning) {
-      result.push(
-        new Paragraph({
-          alignment: AlignmentType.LEFT,
-          spacing: { before: 120, after: 120, line: SINGLE_LINE },
-          children: [
-            new TextRun({
-              text: cleanMojibakeText(table.layoutWarning),
-              italics: true,
-              font: UFLA_RULES.typography.fontFamily,
-              size: BODY_SIZE,
-              color: BLACK,
-            }),
-          ],
-        }),
-      );
-    }
+    // AVISO INTERNO DE IMPORTAÇÃO: nunca vai para o DOCX final. O texto
+    // "Quadro/tabela reconstruído semanticamente... Revise o layout
+    // manualmente." é uma orientação para a tela de importação (ver
+    // import-docx.ts → warnings/mensagens), e não conteúdo acadêmico do
+    // trabalho (Manual UFLA 3.1.2.4 — só elementos textuais reais entram aqui).
 
     return result;
   }
@@ -1372,12 +1406,14 @@ export function importedTableParagraph(table: ImportedTable | undefined): Array<
   });
 
   const result: Array<Paragraph | Table> = [];
+  let hasExplicitSource = Boolean(table.source);
   if (table.caption) {
     const captionCleaned = cleanMojibakeText(table.caption);
     const fonteMatch = captionCleaned.match(/^(.*?)(\s*Fonte:.*)$/is);
     if (fonteMatch) {
       result.push(bookmarkedCaptionParagraph(fonteMatch[1].trim(), "table", captionBookmarkId(captionCleaned)));
       result.push(sourceParagraph(fonteMatch[2].trim(), "table"));
+      hasExplicitSource = true;
     } else {
       result.push(bookmarkedCaptionParagraph(captionCleaned, "table", captionBookmarkId(captionCleaned)));
     }
@@ -1406,7 +1442,7 @@ export function importedTableParagraph(table: ImportedTable | undefined): Array<
         spacing: { before: 120, after: 120, line: SINGLE_LINE },
         children: [
           new TextRun({
-            text: cleanMojibakeText(table.source),
+            text: normalizeFonteText(table.source),
             font: UFLA_RULES.typography.fontFamily,
             size: SOURCE_FONT_SIZE,
             color: BLACK,
@@ -1414,6 +1450,8 @@ export function importedTableParagraph(table: ImportedTable | undefined): Array<
         ],
       }),
     );
+  } else if (!hasExplicitSource) {
+    result.push(sourceParagraph(DEFAULT_SOURCE_TEXT, "table"));
   }
 
   return result;
@@ -1466,12 +1504,21 @@ function blockToParagraph(
   isFirstTextualBlock: boolean = false,
   importedImages: ImportedDocumentImage[] = [],
   importedTables: ImportedTable[] = [],
+  nextBlock?: EditorBlock,
+  duplicateHeading: boolean = false,
+  hasUpcomingSource: boolean = false,
 ): Array<Paragraph | Table> {
   if (block.type === "heading1") {
+    // Título centralizado (ex.: lista de "Referências" própria de cada artigo da
+    // dissertação por artigos): mesmo tratamento do sectionTitle — maiúsculas,
+    // centralizado e negrito (Manual UFLA §5) — sem quebra de página extra.
+    if (block.centeredTitle) {
+      return [sectionTitle(block.text)];
+    }
     const bookmarkId = sectionBookmarkId(block.text);
     const numericId = nextListBookmarkNumericId();
     const title = new Paragraph({
-      style: "ufla_titulo_primario",
+      style: duplicateHeading ? "ufla_titulo_duplicado" : "ufla_titulo_primario",
       alignment: AlignmentType.LEFT,
       spacing: { before: UFLA_RULES.spacing.beforePrimaryTitleTwip, after: UFLA_RULES.spacing.afterPrimaryTitleTwip, line: ONE_AND_HALF_LINE },
       children: [
@@ -1582,6 +1629,13 @@ function blockToParagraph(
     return [sourceParagraph(block.text)];
   }
 
+  // Referência mantida no corpo (dissertação por artigos: lista própria de cada
+  // artigo) — mesmo estilo/recuo/espaçamento da seção final de referências.
+  if (block.type === "reference") {
+    const [reference] = normalizeReferences([cleanMojibakeText(block.text)]);
+    return [referenceEntryParagraph(reference ?? { text: cleanMojibakeText(block.text), runs: [] })];
+  }
+
   const cleanedText = cleanMojibakeText(block.text);
 
   if (IMPORTED_TABLE_MARKER_PATTERN.test(cleanedText) || IMPORTED_IMAGE_MARKER_PATTERN.test(cleanedText)) {
@@ -1600,11 +1654,30 @@ function blockToParagraph(
         sourceParagraph(fontePart, caption.kind),
       ];
     }
-    return [bookmarkedCaptionParagraph(cleanedText, caption.kind, captionBookmarkId(cleanedText))];
+    const nextIsSource =
+      nextBlock !== undefined &&
+      (nextBlock.type === "source" || /^Fonte\s*:/i.test(cleanMojibakeText(nextBlock.text).trim()));
+    const nextIsTableElement =
+      nextBlock !== undefined &&
+      (nextBlock.type === "markdownTable" || nextBlock.type === "tabbedTable" || nextBlock.type === "importedTable");
+    const nextIsImageElement = nextBlock !== undefined && nextBlock.type === "importedImage";
+    return [
+      bookmarkedCaptionParagraph(cleanedText, caption.kind, captionBookmarkId(cleanedText)),
+      ...(nextIsSource || nextIsTableElement || nextIsImageElement || hasUpcomingSource
+        ? []
+        : [sourceParagraph(DEFAULT_SOURCE_TEXT, caption.kind)]),
+    ];
   }
 
   if (/^Fonte\s*:/i.test(cleanedText)) {
     return [sourceParagraph(cleanedText)];
+  }
+
+  // Palavras-chave/keywords no corpo (artigos): linha curta iniciada pelo rótulo
+  // seguido de dois-pontos — mesma regra do rótulo pré-textual.
+  const bodyKeywords = BODY_KEYWORDS_LINE_RE.exec(cleanedText.trim());
+  if (bodyKeywords && bodyKeywords[2] && cleanedText.trim().length <= 400) {
+    return [bodyKeywordsParagraph(bodyKeywords[1], bodyKeywords[2])];
   }
 
   if (isShortCitationParagraph(cleanedText)) {
@@ -1686,23 +1759,21 @@ function collectSummaryEntries(bodyBlocks: EditorBlock[], references: string[], 
   if (fields.indice) addSummaryEntry(entries, seen, "ÍNDICE", 1);
 
   return entries;
+}function referenceEntryParagraph(reference: { text: string; runs: Array<{ text: string; bold?: boolean; italics?: boolean }> }): Paragraph {
+  return new Paragraph({
+    style: "ufla_referencia",
+    alignment: AlignmentType.LEFT,
+    spacing: { line: SINGLE_LINE, after: SINGLE_LINE },
+    indent: { left: UFLA_RULES.spacing.referenceHangingTwip, hanging: UFLA_RULES.spacing.referenceHangingTwip },
+    children: reference.runs.length
+      ? reference.runs.map((r) => referenceRunToTextRun(r))
+      : [referenceRunToTextRun({ text: reference.text || " " })],
+  });
 }
 
 function buildReferences(references: string[]): Paragraph[] {
   const normalized = normalizeReferences(references);
-  return sortReferencesByAuthorKey(dedupeReferences(normalized))
-    .map(
-      (reference) =>
-        new Paragraph({
-          style: "ufla_referencia",
-          alignment: AlignmentType.LEFT,
-          spacing: { line: SINGLE_LINE, after: SINGLE_LINE },
-          indent: { left: UFLA_RULES.spacing.referenceHangingTwip, hanging: UFLA_RULES.spacing.referenceHangingTwip },
-          children: reference.runs.length
-            ? reference.runs.map((r) => referenceRunToTextRun(r))
-            : [referenceRunToTextRun({ text: reference.text || " " })],
-        }),
-    );
+  return sortReferencesByAuthorKey(dedupeReferences(normalized)).map(referenceEntryParagraph);
 }
 
 function hasEditorHeading(blocks: EditorBlock[], heading: string): boolean {
@@ -1760,6 +1831,192 @@ export function extractReferencesSection(bodyBlocks: EditorBlock[]): {
   return { bodyBlocks: filtered, references };
 }
 
+// ===== Dissertação por artigos (variante — Manual UFLA Figura 3.23) =====
+
+/** Molduras de parte do sumário em formato de artigo (Figura 3.23 do Manual). */
+export const ARTICLE_BASED_PART_TITLES = {
+  primeira: "PRIMEIRA PARTE",
+  segunda: "SEGUNDA PARTE – ARTIGOS",
+  terceira: "TERCEIRA PARTE",
+} as const;
+
+export type ArticleBasedPartKind = keyof typeof ARTICLE_BASED_PART_TITLES;
+
+function articleBasedPartKind(text: string): ArticleBasedPartKind | null {
+  const normalized = normalizeForDetection(text);
+  if (normalized === "PRIMEIRA PARTE") return "primeira";
+  if (/^SEGUNDA PARTE\s*-\s*ARTIGOS$/.test(normalized)) return "segunda";
+  if (normalized === "TERCEIRA PARTE") return "terceira";
+  return null;
+}
+
+export function isArticleBasedPartFrame(block: EditorBlock): boolean {
+  return block.type === "heading1" && articleBasedPartKind(block.text) !== null;
+}
+
+/** Título de artigo em linha curta (≤90 carac.) sem pontuação final — mesma
+ *  heurística do validador (validators.ts): "ARTIGO 1 – …" conta; "ARTIGOS"
+ *  (título de parte) e frases do corpo iniciadas por "Artigo 1 …" não. */
+function isArticleHeadingText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 90 || /[.!?,;:]$/.test(trimmed)) return false;
+  return /^ARTIGO(?![A-Z])/.test(normalizeForDetection(trimmed));
+}
+
+function isArticleHeadingBlock(block: EditorBlock): boolean {
+  if (block.type === "heading1" || block.type === "heading2" || block.type === "heading3") {
+    return /^ARTIGO(?![A-Z])/.test(normalizeForDetection(block.text));
+  }
+  return block.type === "paragraph" && isArticleHeadingText(block.text);
+}
+
+/** Promove linhas de moldura de parte e títulos de artigo escritos sem marcação
+ *  para blocos heading1 (entram no sumário/TOC do Word) e descarta molduras de
+ *  mesma parte digitadas mais de uma vez. */
+function normalizeArticleBasedBlocks(blocks: EditorBlock[]): EditorBlock[] {
+  const seenParts = new Set<ArticleBasedPartKind>();
+  const normalized: EditorBlock[] = [];
+  for (const block of blocks) {
+    const isHeadingTyped = block.type === "heading1" || block.type === "heading2" || block.type === "heading3";
+    if (isHeadingTyped || block.type === "paragraph") {
+      const partKind = articleBasedPartKind(block.text);
+      if (partKind) {
+        if (seenParts.has(partKind)) continue;
+        seenParts.add(partKind);
+        normalized.push({ type: "heading1", text: block.text.trim() });
+        continue;
+      }
+    }
+    if (block.type === "paragraph" && isArticleHeadingText(block.text)) {
+      normalized.push({ type: "heading1", text: block.text.trim() });
+      continue;
+    }
+    normalized.push(block);
+  }
+  return normalized;
+}
+
+/**
+ * Estrutura do corpo na variante "dissertação por artigos" (Manual UFLA,
+ * Figura 3.23): PRIMEIRA PARTE (seções iniciais), SEGUNDA PARTE – ARTIGOS
+ * (artigos independentes) e TERCEIRA PARTE (considerações finais e referências
+ * gerais). Ao contrário do formato texto integral, a lista de "Referências" de
+ * CADA artigo é mantida dentro do próprio artigo (Manual UFLA §5, pág. 91) e não
+ * é fundida na lista final; só as referências fora de artigos (ex.: lista geral
+ * depois da TERCEIRA PARTE) vão para a seção final do documento.
+ */
+export function structureArticleBasedBody(
+  inputBlocks: EditorBlock[],
+  fields: AcademicFields,
+): { bodyBlocks: EditorBlock[]; references: string[] } {
+  const blocks = normalizeArticleBasedBlocks(inputBlocks);
+
+  // Sem artigos identificados: o validador já emite article-based-articles-missing;
+  // o corpo segue o fluxo padrão (sem molduras automáticas).
+  if (!blocks.some(isArticleHeadingBlock)) {
+    const extracted = extractReferencesSection(blocks);
+    return { bodyBlocks: extracted.bodyBlocks, references: extracted.references };
+  }
+
+  const bodyBlocks: EditorBlock[] = [];
+  const references: string[] = [];
+  const hasPart = (kind: ArticleBasedPartKind): boolean =>
+    blocks.some((block) => isArticleBasedPartFrame(block) && articleBasedPartKind(block.text) === kind);
+
+  const hasPrimeira = hasPart("primeira");
+  const hasSegunda = hasPart("segunda");
+  const hasTerceira = hasPart("terceira");
+  const firstArticleIndex = blocks.findIndex(isArticleHeadingBlock);
+
+  // PRIMEIRA PARTE: abrem o corpo apenas quando há seções antes do primeiro artigo.
+  if (!hasPrimeira && firstArticleIndex > 0) {
+    bodyBlocks.push({ type: "heading1", text: ARTICLE_BASED_PART_TITLES.primeira });
+  }
+
+  let pendingSegunda = !hasSegunda;
+  let inArticle = false;
+  let sawArticle = false;
+
+  let index = 0;
+  while (index < blocks.length) {
+    const block = blocks[index];
+
+    if (isArticleBasedPartFrame(block)) {
+      if (articleBasedPartKind(block.text) === "terceira") inArticle = false;
+      bodyBlocks.push(block);
+      index += 1;
+      continue;
+    }
+
+    if (isArticleHeadingBlock(block)) {
+      if (pendingSegunda) {
+        bodyBlocks.push({ type: "heading1", text: ARTICLE_BASED_PART_TITLES.segunda });
+        pendingSegunda = false;
+      }
+      inArticle = true;
+      sawArticle = true;
+      bodyBlocks.push(block);
+      index += 1;
+      continue;
+    }
+
+    if (isReferencesSectionHeading(block)) {
+      let end = index + 1;
+      const sectionTexts: string[] = [];
+      while (end < blocks.length) {
+        const candidate = blocks[end];
+        if (candidate.type === "heading1" || candidate.type === "heading2" || candidate.type === "heading3") break;
+        if (candidate.type === "paragraph" || candidate.type === "reference" || candidate.type === "source") {
+          if (candidate.text.trim()) sectionTexts.push(candidate.text);
+        } else {
+          bodyBlocks.push(candidate);
+        }
+        end += 1;
+      }
+      if (inArticle) {
+        // Lista própria do artigo: permanece no artigo, com título centralizado
+        // (Manual §5) e as entradas normalizadas/deduplicadas/ordenadas como a
+        // lista geral (mesmo tratamento de buildReferences).
+        bodyBlocks.push({ ...block, centeredTitle: true });
+        bodyBlocks.push(
+          ...sortReferencesByAuthorKey(dedupeReferences(normalizeReferences(sectionTexts))).map((reference) => ({
+            type: "reference" as const,
+            text: reference.text,
+          })),
+        );
+        inArticle = false;
+      } else {
+        // Lista geral (fora de artigos): segue o fluxo final deduplicado/ordenado.
+        references.push(...sectionTexts);
+      }
+      index = end;
+      continue;
+    }
+
+    // TERCEIRA PARTE automática: primeiro conteúdo textual depois do último artigo
+    // (que encerra nas próprias referências), quando o usuário não escreveu a
+    // moldura e nenhum outro artigo vem depois.
+    if (sawArticle && !inArticle && !hasTerceira && !blocks.slice(index).some(isArticleHeadingBlock)) {
+      bodyBlocks.push({ type: "heading1", text: ARTICLE_BASED_PART_TITLES.terceira });
+    }
+
+    bodyBlocks.push(block);
+    index += 1;
+  }
+
+  // Sem conteúdo textual depois do último artigo, a TERCEIRA PARTE abre a parte
+  // final do documento (referências gerais/apêndices/anexos).
+  if (
+    sawArticle &&
+    !hasTerceira &&
+    (references.length > 0 || hasText(fields.apendices) || hasText(fields.anexos))
+  ) {
+    bodyBlocks.push({ type: "heading1", text: ARTICLE_BASED_PART_TITLES.terceira });
+  }
+
+  return { bodyBlocks, references };
+}
+
 function isConclusionEquivalentHeading(text: string): boolean {
   return ["CONCLUSAO", "CONSIDERACOES FINAIS"].includes(normalizedHeadingBase(text));
 }
@@ -1801,6 +2058,170 @@ function fieldSectionBlocks(fields: AcademicFields, bodyBlocks: EditorBlock[]): 
   }
 
   return nextBlocks;
+}
+
+export type FieldSectionMode = "article" | "cpg-full" | "cpg-resumo";
+
+interface FieldSectionDefinition {
+  key: keyof AcademicFields;
+  heading: string;
+}
+
+const RESEARCH_FIELD_SECTIONS: FieldSectionDefinition[] = [
+  { key: "tema", heading: "TEMA" },
+  { key: "delimitacaoTema", heading: "DELIMITAÇÃO DO TEMA" },
+  { key: "problemaPesquisa", heading: "PROBLEMA DE PESQUISA" },
+  { key: "hipotese", heading: "HIPÓTESE" },
+  { key: "objetivoGeral", heading: "OBJETIVO GERAL" },
+  { key: "objetivosEspecificos", heading: "OBJETIVOS ESPECÍFICOS" },
+  { key: "justificativa", heading: "JUSTIFICATIVA" },
+  { key: "referencialTeorico", heading: "REFERENCIAL TEÓRICO" },
+  { key: "metodologia", heading: "METODOLOGIA" },
+  { key: "corpusDados", heading: "CORPUS/DADOS" },
+  { key: "contextoInstitucional", heading: "CONTEXTO INSTITUCIONAL" },
+  { key: "resultadosEsperados", heading: "RESULTADOS ESPERADOS" },
+  { key: "conclusaoProvisoria", heading: "CONCLUSÃO PROVISÓRIA" },
+  { key: "contribuicoesImpactos", heading: "CONTRIBUIÇÕES/IMPACTOS" },
+  { key: "cronograma", heading: "CRONOGRAMA" },
+  { key: "recursosOrcamento", heading: "RECURSOS/ORÇAMENTO" },
+];
+
+const IMPACT_FIELD_SECTIONS: FieldSectionDefinition[] = [
+  { key: "impactoSocial", heading: "IMPACTO SOCIAL" },
+  { key: "impactoCientifico", heading: "IMPACTO CIENTÍFICO" },
+  { key: "impactoEducacional", heading: "IMPACTO EDUCACIONAL" },
+  { key: "impactoAmbiental", heading: "IMPACTO AMBIENTAL" },
+  { key: "impactoTecnologico", heading: "IMPACTO TECNOLÓGICO/ECONÔMICO" },
+  { key: "publicoBeneficiado", heading: "PÚBLICO BENEFICIADO" },
+  { key: "aderenciaOds", heading: "ADERÊNCIA A ODS/POLÍTICA INSTITUCIONAL" },
+];
+
+const PRETEXTUAL_FIELD_KEYS: Array<keyof AcademicFields> = [
+  "dedicatoria",
+  "agradecimentos",
+  "epigrafe",
+  "errata",
+  "listaSiglas",
+  "listaQuadros",
+  "listaGraficos",
+  "listaTabelas",
+  "listaAbreviaturas",
+  "listaSimbolos",
+  "glossario",
+  "indice",
+  "indicadoresImpacto",
+  "impactIndicators",
+  "fichaCatalografica",
+  "englishTitle",
+];
+
+function stringFieldValue(fields: AcademicFields, key: keyof AcademicFields): string {
+  const value = fields[key];
+  return typeof value === "string" ? value : "";
+}
+
+function isConclusionHeading(block: EditorBlock): boolean {
+  if (block.type !== "heading1" && block.type !== "heading2" && block.type !== "heading3") return false;
+  const base = normalizedHeadingBase(block.text);
+  return base === "CONCLUSAO" || base === "CONCLUSOES" || base === "CONSIDERACOES FINAIS";
+}
+
+function hasFieldEditorHeading(blocks: EditorBlock[], definition: FieldSectionDefinition): boolean {
+  const target = normalizeForDetection(definition.heading);
+  if (definition.key === "introducao") {
+    return blocks.some((block) => {
+      if (block.type !== "heading1" && block.type !== "heading2" && block.type !== "heading3") return false;
+      const base = normalizedHeadingBase(block.text);
+      return base === target || base.startsWith("INTRODUCAO GERAL");
+    });
+  }
+  if (definition.key === "conclusao" || definition.key === "conclusaoProvisoria") {
+    return blocks.some(isConclusionHeading);
+  }
+  return blocks.some((block) => {
+    if (block.type !== "heading1" && block.type !== "heading2" && block.type !== "heading3") return false;
+    return normalizedHeadingBase(block.text) === target;
+  });
+}
+
+function fieldSectionBlocksFor(fields: AcademicFields, definition: FieldSectionDefinition): EditorBlock[] {
+  const value = stringFieldValue(fields, definition.key);
+  if (!hasText(value)) return [];
+  return [
+    { type: "heading1", text: definition.heading },
+    ...splitParagraphs(value).map((text) => ({ type: "paragraph" as const, text })),
+  ];
+}
+
+function ignoredContentFieldWarnings(fields: AcademicFields, keys: Array<keyof AcademicFields>): string[] {
+  return keys
+    .filter((key) => hasText(stringFieldValue(fields, key)))
+    .map((key) => {
+      const label = FIELD_LABELS[String(key)] ?? String(key);
+      return `Campo "${label}" preenchido, mas não é aplicável a este formato/template; o conteúdo não foi incluído no DOCX.`;
+    });
+}
+
+export function reportExportWarnings(warnings: string[], onWarning?: (message: string) => void): void {
+  for (const warning of warnings) {
+    if (onWarning) onWarning(warning);
+    else console.warn(warning);
+  }
+}
+
+/**
+ * C-02: incorpora ao corpo os campos de seção preenchidos que ainda não têm
+ * título equivalente no editor (sem duplicar o que já veio do editor) e devolve
+ * avisos explícitos para campos de conteúdo não aplicáveis ao formato.
+ */
+export function applyFieldContentSections(
+  fields: AcademicFields,
+  bodyBlocks: EditorBlock[],
+  mode: FieldSectionMode,
+): { blocks: EditorBlock[]; warnings: string[] } {
+  const blocks = [...bodyBlocks];
+  const warnings: string[] = [];
+
+  if (mode === "cpg-resumo") {
+    const ignored = [
+      "introducao",
+      "conclusao",
+      ...RESEARCH_FIELD_SECTIONS.map((item) => item.key),
+      ...IMPACT_FIELD_SECTIONS.map((item) => item.key),
+      ...PRETEXTUAL_FIELD_KEYS.filter((key) => key !== "agradecimentos"),
+      "anexos",
+      "apendices",
+    ] as Array<keyof AcademicFields>;
+    warnings.push(...ignoredContentFieldWarnings(fields, ignored));
+    return { blocks, warnings };
+  }
+
+  const definitions = mode === "article" ? [...RESEARCH_FIELD_SECTIONS, ...IMPACT_FIELD_SECTIONS] : RESEARCH_FIELD_SECTIONS;
+  const introDefinition: FieldSectionDefinition = { key: "introducao", heading: "INTRODUÇÃO" };
+  const conclusionDefinition: FieldSectionDefinition = { key: "conclusao", heading: "CONCLUSÃO" };
+
+  if (hasText(fields.introducao) && !hasFieldEditorHeading(blocks, introDefinition)) {
+    blocks.unshift(...fieldSectionBlocksFor(fields, introDefinition));
+  }
+
+  for (const definition of definitions) {
+    if (definition.key === "conclusaoProvisoria") continue;
+    if (!hasText(stringFieldValue(fields, definition.key))) continue;
+    if (hasFieldEditorHeading(blocks, definition)) continue;
+    blocks.push(...fieldSectionBlocksFor(fields, definition));
+  }
+
+  const conclusionProvisoriaDefinition: FieldSectionDefinition = { key: "conclusaoProvisoria", heading: "CONCLUSÃO PROVISÓRIA" };
+  if (hasText(fields.conclusaoProvisoria) && !hasFieldEditorHeading(blocks, conclusionProvisoriaDefinition)) {
+    blocks.push(...fieldSectionBlocksFor(fields, conclusionProvisoriaDefinition));
+  }
+  if (hasText(fields.conclusao) && !hasFieldEditorHeading(blocks, conclusionDefinition)) {
+    blocks.push(...fieldSectionBlocksFor(fields, conclusionDefinition));
+  }
+
+  const ignoredKeys = mode === "article" ? PRETEXTUAL_FIELD_KEYS : [...PRETEXTUAL_FIELD_KEYS, ...IMPACT_FIELD_SECTIONS.map((item) => item.key), "anexos", "apendices"];
+  warnings.push(...ignoredContentFieldWarnings(fields, ignoredKeys as Array<keyof AcademicFields>));
+  return { blocks, warnings };
 }
 
 function isImpactIndicatorsHeading(block: EditorBlock): boolean {
@@ -1861,6 +2282,11 @@ function appendixTitle(fields: AcademicFields): string {
   const normalized = normalizeForDetection(fields.apendices);
   if (normalized.includes("ROTEIRO") && normalized.includes("ENTREVISTA")) {
     return "APÊNDICE A - ROTEIRO PRELIMINAR DE ENTREVISTA";
+  }
+  const firstLine = splitParagraphs(fields.apendices)[0] ?? "";
+  const cleanedFirst = cleanMojibakeText(firstLine).replace(/\s+/g, " ").trim();
+  if (cleanedFirst && !/^AP[ÊE]NDICE\b/i.test(cleanedFirst) && splitParagraphs(fields.apendices).length > 1) {
+    return `APÊNDICE A - ${cleanedFirst.slice(0, 80)}`;
   }
   return "APÊNDICE A";
 }
@@ -1931,6 +2357,19 @@ let listBookmarkNumericId = 0;
 function nextListBookmarkNumericId(): number {
   listBookmarkNumericId += 1;
   return listBookmarkNumericId;
+}
+
+/**
+ * Reinicia o contador de `w:id` dos bookmarks ANTES de cada documento.
+ *
+ * O contador vive em nível de módulo e nunca era zerado: a primeira geração do
+ * processo usava ids 1..N e a seguinte continuava N+1..2N — o `document.xml` (e
+ * seu digest) ficava NÃO determinístico entre duas gerações no mesmo processo
+ * (testes "digest do DOCX é estável entre gerações" reprovavam com o mesmo
+ * bookmark em `w:id="1"` numa geração e `w:id="3"` noutra).
+ */
+export function resetListBookmarkNumericId(): void {
+  listBookmarkNumericId = 0;
 }
 
 function bookmarkedCaptionParagraph(text: string, kind: CaptionKind, bookmarkId: string): Paragraph {
@@ -2096,6 +2535,23 @@ function buildListaTabelas(
   return listPage("Lista de tabelas", items, (item) => item.kind === "table");
 }
 
+function summaryTitle(): Paragraph {
+  return new Paragraph({
+    style: "TOC",
+    alignment: AlignmentType.CENTER,
+    spacing: { before: UFLA_RULES.spacing.beforePrimaryTitleTwip, after: UFLA_RULES.spacing.afterPrimaryTitleTwip, line: SINGLE_LINE },
+    children: [
+      new TextRun({
+        text: "SUMÁRIO",
+        bold: true,
+        font: UFLA_RULES.typography.fontFamily,
+        size: BODY_SIZE,
+        color: BLACK,
+      }),
+    ],
+  });
+}
+
 function buildSummary(
   bodyBlocks: EditorBlock[],
   references: string[],
@@ -2112,8 +2568,8 @@ function buildSummary(
   if (isGraduateThesis) {
     return [
       pageBreak(),
-      unnumberedTitle("Sumário"),
-      new TableOfContents("", {
+      summaryTitle(),
+      new TableOfContents("TOC", {
         headingStyleRange: "1-3",
         hyperlink: true,
         hideTabAndPageNumbersInWebView: true,
@@ -2124,7 +2580,7 @@ function buildSummary(
 
   return [
     pageBreak(),
-    unnumberedTitle("Sumário"),
+    summaryTitle(),
     ...entries.map(summaryEntryParagraph),
   ];
 }
@@ -2144,6 +2600,41 @@ function hasApprovalPage(fields: AcademicFields): boolean {
   return fields.workType === "monografia" || fields.workType === "dissertacao" || fields.workType === "tese";
 }
 
+const PRE_TEXTUAL_CHARS_PER_LINE = 75;
+const PRE_TEXTUAL_LINES_PER_PAGE = 32;
+
+function estimatePreTextualPages(text: string, minimum = 1): number {
+  const cleaned = cleanMojibakeText(text).trim();
+  if (!cleaned) return minimum;
+  let lines = 0;
+  for (const paragraph of cleaned.split(/\n+/)) {
+    const words = paragraph.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) continue;
+    let current = 0;
+    let paragraphLines = 1;
+    for (const word of words) {
+      const wordLength = word.length;
+      if (current === 0) current = wordLength;
+      else if (current + 1 + wordLength <= PRE_TEXTUAL_CHARS_PER_LINE) current += 1 + wordLength;
+      else {
+        paragraphLines += 1;
+        current = wordLength;
+      }
+      while (current > PRE_TEXTUAL_CHARS_PER_LINE) {
+        paragraphLines += 1;
+        current -= PRE_TEXTUAL_CHARS_PER_LINE;
+      }
+    }
+    lines += paragraphLines;
+  }
+  return Math.max(minimum, Math.ceil(lines / PRE_TEXTUAL_LINES_PER_PAGE));
+}
+
+function estimatePreTextualListPages(itemCount: number): number {
+  if (itemCount <= 0) return 0;
+  return Math.max(1, Math.ceil((itemCount + 2) / PRE_TEXTUAL_LINES_PER_PAGE));
+}
+
 export function calculateTextualStartPage(
   fields: AcademicFields,
   hasSummary: boolean,
@@ -2155,31 +2646,42 @@ export function calculateTextualStartPage(
   let countedPreTextualPages = 1; // Folha de rosto. Capa e ficha catalográfica não contam.
 
   if (hasApprovalPage(fields)) countedPreTextualPages += 1;
-  if (hasText(fields.dedicatoria)) countedPreTextualPages += 1;
-  if (hasText(fields.agradecimentos)) countedPreTextualPages += 1;
-  if (hasText(fields.epigrafe)) countedPreTextualPages += 1;
+  if (hasText(fields.errata)) countedPreTextualPages += estimatePreTextualPages(fields.errata);
+  if (hasText(fields.dedicatoria)) countedPreTextualPages += estimatePreTextualPages(fields.dedicatoria);
+  if (hasText(fields.agradecimentos)) countedPreTextualPages += estimatePreTextualPages(fields.agradecimentos);
+  if (hasText(fields.epigrafe)) countedPreTextualPages += estimatePreTextualPages(fields.epigrafe);
 
-  countedPreTextualPages += 1; // Resumo gerado pelo exportador.
-  countedPreTextualPages += 1; // Abstract gerado pelo exportador.
+  countedPreTextualPages += estimatePreTextualPages(fields.resumo); // Resumo gerado pelo exportador.
+  countedPreTextualPages += estimatePreTextualPages(fields.abstractText); // Abstract gerado pelo exportador.
 
-  if (hasText(fields.indicadoresImpacto) || impactRequired) countedPreTextualPages += 1;
-  if (hasText(fields.impactIndicators)) countedPreTextualPages += 1;
+  const indicadores = buildFlowingImpactText(fields);
+  if (impactRequired || hasText(indicadores)) {
+    countedPreTextualPages += estimatePreTextualPages(indicadores, 1);
+  }
+  if (hasText(fields.impactIndicators)) {
+    countedPreTextualPages += estimatePreTextualPages(fields.impactIndicators);
+  }
 
   const autoListItems = collectListItems(bodyBlocks, importedImages, importedTables);
-  if (autoListItems.some((item) => item.kind === "illustration")) countedPreTextualPages += 1;
-  if (autoListItems.some((item) => item.kind === "table")) countedPreTextualPages += 1;
+  countedPreTextualPages += estimatePreTextualListPages(
+    autoListItems.filter((item) => item.kind === "illustration").length,
+  );
+  countedPreTextualPages += estimatePreTextualListPages(
+    autoListItems.filter((item) => item.kind === "table").length,
+  );
 
-  const hasAnyList = hasText(fields.listaQuadros) || hasText(fields.listaGraficos) || hasText(fields.listaTabelas) || hasText(fields.listaSiglas) || hasText(fields.listaAbreviaturas) || hasText(fields.listaSimbolos) || hasText(fields.glossario);
-  if (hasAnyList) countedPreTextualPages += 1;
-  if (hasText(fields.listaQuadros)) countedPreTextualPages += 1;
-  if (hasText(fields.listaGraficos)) countedPreTextualPages += 1;
-  if (hasText(fields.listaTabelas)) countedPreTextualPages += 1;
-  if (hasText(fields.listaSiglas)) countedPreTextualPages += 1;
-  if (hasText(fields.listaAbreviaturas)) countedPreTextualPages += 1;
-  if (hasText(fields.listaSimbolos)) countedPreTextualPages += 1;
-  if (hasText(fields.glossario)) countedPreTextualPages += 1;
+  if (hasText(fields.listaQuadros)) countedPreTextualPages += estimatePreTextualPages(fields.listaQuadros);
+  if (hasText(fields.listaGraficos)) countedPreTextualPages += estimatePreTextualPages(fields.listaGraficos);
+  if (hasText(fields.listaTabelas)) countedPreTextualPages += estimatePreTextualPages(fields.listaTabelas);
+  if (hasText(fields.listaSiglas)) countedPreTextualPages += estimatePreTextualPages(fields.listaSiglas);
+  if (hasText(fields.listaAbreviaturas)) countedPreTextualPages += estimatePreTextualPages(fields.listaAbreviaturas);
+  if (hasText(fields.listaSimbolos)) countedPreTextualPages += estimatePreTextualPages(fields.listaSimbolos);
+  if (hasText(fields.glossario)) countedPreTextualPages += estimatePreTextualPages(fields.glossario);
 
-  if (hasSummary) countedPreTextualPages += 1;
+  if (hasSummary) {
+    const summaryEntries = collectSummaryEntries(bodyBlocks, [], fields);
+    countedPreTextualPages += Math.max(1, estimatePreTextualListPages(summaryEntries.length));
+  }
 
   return countedPreTextualPages + 1;
 }
@@ -2188,7 +2690,11 @@ function natureParagraph(text: string): Paragraph {
   return new Paragraph({
     style: "ufla_natureza",
     alignment: AlignmentType.BOTH,
-    indent: { left: UFLA_RULES.typography.longQuoteLeftIndentTwip },
+    // Manual UFLA 3.1.2.1.1 c): recuo do meio da página até a margem direita.
+    indent: {
+      left: UFLA_RULES.typography.naturezaRecuoEsquerdoTwip,
+      right: UFLA_RULES.typography.naturezaRecuoDireitoTwip,
+    },
     spacing: { line: SINGLE_LINE, after: 180 },
     children: textRunsFromMarkup(text || " "),
   });
@@ -2299,9 +2805,9 @@ function workTypeSpecificNature(fields: AcademicFields): string {
   const prog = fields.program || fields.course || "Programa de Pós-Graduação";
   switch (fields.workType) {
     case "tese":
-      return `Tese apresentada ao ${prog} da Universidade Federal de Lavras como parte dos requisitos para obtenção do título de Doutor.`;
+      return `Tese apresentada à Universidade Federal de Lavras, como parte das exigências do ${fields.program ? formatUflaPpgProgram(fields.program) || prog : "Programa de Pós-Graduação"}, para obtenção do título de Doutor em Ciências.`;
     case "dissertacao":
-      return `Dissertação apresentada ao ${prog} da Universidade Federal de Lavras como parte dos requisitos para obtenção do título de Mestre.`;
+      return `Dissertação apresentada à Universidade Federal de Lavras, como parte das exigências do ${fields.program ? formatUflaPpgProgram(fields.program) || prog : "Programa de Pós-Graduação"}, para obtenção do título de Mestre em Ciências.`;
     case "monografia":
       return `Monografia apresentada à Universidade Federal de Lavras como parte dos requisitos para obtenção do título de ${fields.course || "graduação"}.`;
     case "projeto_pesquisa":
@@ -2483,9 +2989,17 @@ function approvalPageChildren(fields: AcademicFields): Paragraph[] {
       : []),
   ];
 
+  const explicitMembers = fields.approvalMembers?.length
+    ? splitApprovalMembers(fields.approvalMembers)
+        .map((member) => cleanMojibakeText(normalizeApprovalMember(member)))
+        .filter(Boolean)
+    : [];
+  const orientationMemberCount = (fields.advisor ? 1 : 0) + (fields.coadvisor ? 1 : 0);
+  const placeholderCount = Math.max(0, 3 - orientationMemberCount - explicitMembers.length);
+
   const formattedDate = formatApprovalDate(fields.aprovalDate || "");
   const bancaLines: Paragraph[] = [
-    new Paragraph({ spacing: { before: 360, after: 240, line: SINGLE_LINE } }),
+    new Paragraph({ spacing: { before: 1100, after: 240, line: SINGLE_LINE } }),
     ...(formattedDate
       ? [
           centeredParagraph(
@@ -2503,20 +3017,20 @@ function approvalPageChildren(fields: AcademicFields): Paragraph[] {
             { after: 240, line: SINGLE_LINE },
           ),
         ]),
-    ...(fields.approvalMembers?.length
-      ? splitApprovalMembers(fields.approvalMembers).map((member) =>
-          centeredParagraph(cleanMojibakeText(normalizeApprovalMember(member)), false, BODY_SIZE, { after: 120, line: SINGLE_LINE }),
+    ...(explicitMembers.length
+      ? explicitMembers.map((member) =>
+          centeredParagraph(member, false, BODY_SIZE, { after: 120, line: SINGLE_LINE }),
         )
-      : [
-          centeredParagraph("Prof.(a) Dr.(a) ______________________________", false, BODY_SIZE, {
-            after: 0,
-            line: SINGLE_LINE,
-          }),
-          centeredParagraph("Instituição: ________________________________", false, BODY_SIZE, {
-            after: 240,
-            line: SINGLE_LINE,
-          }),
-        ]),
+      : []),
+    ...Array.from({ length: placeholderCount }, () =>
+      centeredParagraph("Prof.(a) Dr.(a) ______________________________", false, BODY_SIZE, {
+        after: 120,
+        line: SINGLE_LINE,
+      }),
+    ),
+    ...(explicitMembers.length === 0
+      ? [centeredParagraph("Instituição: ________________________________", false, BODY_SIZE, { after: 240, line: SINGLE_LINE })]
+      : []),
   ];
 
   return [
@@ -2646,16 +3160,23 @@ function preTextualChildren(
       spacing: { line: SINGLE_LINE, after: 0 },
       children: textRunsFromMarkup(cleanMojibakeText(fields.resumo || " ")),
     }),
+    // Palavras-chave/keywords (Manual UFLA 3.1.2.1.8/3.1.2.1.9 + Figuras 3.13/3.14):
+    // vêm logo abaixo do resumo com espaçamento simples (como o próprio resumo),
+    // SEM recuo de primeira linha, justificadas, rótulo em negrito, termos
+    // separados por ponto e vírgula e frase finalizada por ponto — o mesmo
+    // tratamento já usado pelo exportador de artigos (NBR 6022).
     ...(fields.palavrasChave
       ? [
           new Paragraph({
             style: "ufla_palavras_chave",
             alignment: AlignmentType.BOTH,
-            spacing: { line: ONE_AND_HALF_LINE, after: 0 },
-            indent: { firstLine: UFLA_RULES.typography.paragraphFirstLineTwip },
+            spacing: { line: SINGLE_LINE, after: 0 },
+            indent: { firstLine: 0 },
             children: [
               new TextRun({ text: `Palavras-chave: `, bold: true }),
-              new TextRun({ text: cleanMojibakeText(ensureTrailingPeriod(fields.palavrasChave)) }),
+              new TextRun({
+                text: cleanMojibakeText(ensureTrailingPeriod(normalizeSemicolonKeywords(fields.palavrasChave))),
+              }),
             ],
           }),
         ]
@@ -2672,8 +3193,14 @@ function preTextualChildren(
           new Paragraph({
             style: "ufla_keywords",
             alignment: AlignmentType.BOTH,
-            spacing: { line: ONE_AND_HALF_LINE, after: 0 },
-            children: [new TextRun({ text: cleanMojibakeText(`Keywords: ${ensureTrailingPeriod(fields.keywords)}`) })],
+            spacing: { line: SINGLE_LINE, after: 0 },
+            indent: { firstLine: 0 },
+            children: [
+              new TextRun({ text: `Keywords: `, bold: true }),
+              new TextRun({
+                text: cleanMojibakeText(ensureTrailingPeriod(normalizeSemicolonKeywords(fields.keywords))),
+              }),
+            ],
           }),
         ]
       : []),
@@ -2730,6 +3257,10 @@ function preTextualChildren(
 }
 
 export function createDocxDocument(input: DocxGenerationInput): Document {
+  // Contadores de w:id por documento: sem isso, duas gerações no mesmo processo
+  // produzem document.xml diferente (ver resetListBookmarkNumericId/resetCaptionNumericId).
+  resetListBookmarkNumericId();
+  resetCaptionNumericId();
   let { fields } = input;
   let editorText = input.editorText;
   const parsedBlocks = parseEditorContent(editorText);
@@ -2781,7 +3312,10 @@ export function createDocxDocument(input: DocxGenerationInput): Document {
   const editorReferences = finalParsedBlocks
     .filter((block) => block.type === "reference")
     .map((block) => block.text);
-  const extractedReferencesSection = extractReferencesSection(bodyBlocks);
+  const articleBasedFormat = isArticleBasedDissertation(fields.workType, fields.articleBasedFormat);
+  const extractedReferencesSection = articleBasedFormat
+    ? structureArticleBasedBody(bodyBlocks, fields)
+    : extractReferencesSection(bodyBlocks);
   const bodyBlocksWithoutReferences = extractedReferencesSection.bodyBlocks;
 
   // Religação de referências cruzadas: o resolver precisa estar registrado ANTES
@@ -2837,43 +3371,96 @@ export function createDocxDocument(input: DocxGenerationInput): Document {
     else sectionRuns.push({ landscape, children: [...children] });
   };
 
+  const headingOccurrences = new Map<string, number[]>();
   bodyBlocksWithoutReferences.forEach((block, index) => {
+    if (block.type !== "heading1" || block.centeredTitle) return;
+    const key = normalizeForDetection(block.text);
+    if (!key) return;
+    const list = headingOccurrences.get(key) ?? [];
+    list.push(index);
+    headingOccurrences.set(key, list);
+  });
+  const duplicateHeadingIndices = new Set<number>();
+  for (const indices of headingOccurrences.values()) {
+    if (indices.length > 1) for (const index of indices) duplicateHeadingIndices.add(index);
+  }
+  const hasUpcomingSourceAt = (startIndex: number): boolean => {
+    for (let i = startIndex + 1; i < bodyBlocksWithoutReferences.length; i += 1) {
+      const following = bodyBlocksWithoutReferences[i];
+      if (following.type === "heading1" || following.type === "heading2" || following.type === "heading3") return false;
+      if (following.type === "source") return true;
+      if (following.type === "paragraph") {
+        const text = cleanMojibakeText(following.text).trim();
+        if (/^Fonte\s*:/i.test(text)) return true;
+        if (detectCaption(text)) return false;
+      }
+    }
+    return false;
+  };
+  bodyBlocksWithoutReferences.forEach((block, index) => {
+    // Moldura de parte (dissertação por artigos): o título da parte já abre a
+    // página, então o título imediatamente seguinte não repete a quebra — evita
+    // uma página só com "PRIMEIRA PARTE" antes da introdução.
+    const afterPartFrame =
+      articleBasedFormat && index > 0 && isArticleBasedPartFrame(bodyBlocksWithoutReferences[index - 1]);
     pushRun(
-      blockToParagraph(block, index === 0, input.importedImages ?? [], input.importedTables ?? []),
+      blockToParagraph(
+        block,
+        index === 0 || afterPartFrame,
+        input.importedImages ?? [],
+        input.importedTables ?? [],
+        bodyBlocksWithoutReferences[index + 1],
+        duplicateHeadingIndices.has(index),
+        block.type === "paragraph" && /^(Tabela|Quadro|Figura|Gr[aá]fico|Ilustra[cç][aã]o)\s+\d+/i.test(cleanMojibakeText(block.text).trim())
+          ? hasUpcomingSourceAt(index)
+          : false,
+      ),
       tableNeedsLandscape(block, input.importedTables ?? []),
     );
   });
 
-  pushRun(showReferences ? [pageBreak()] : [], false);
-  pushRun(
-    showReferences &&
-    (hasEditorHeading(bodyBlocksWithoutReferences, "REFERÊNCIAS") ||
+  // Seção final de referências. No formato por artigos, cada artigo já traz a
+  // própria lista (mantida no corpo); a lista final só existe — e só recebe
+  // título — quando sobrou referência fora dos artigos (lista geral posterior).
+  const bodyEndsWithPartFrame =
+    articleBasedFormat &&
+    bodyBlocksWithoutReferences.length > 0 &&
+    isArticleBasedPartFrame(bodyBlocksWithoutReferences[bodyBlocksWithoutReferences.length - 1]);
+  const referencesSectionChildren: Paragraph[] = (() => {
+    if (!showReferences) return [];
+    if (articleBasedFormat) {
+      if (references.length === 0) return [];
+      return bodyEndsWithPartFrame
+        ? [sectionTitle("Referências")]
+        : [pageBreak(), sectionTitle("Referências")];
+    }
+    const hasEditorReferencesHeading =
+      hasEditorHeading(bodyBlocksWithoutReferences, "REFERÊNCIAS") ||
       bodyBlocksWithoutReferences.some((b) =>
         ["REFERENCIAS", "REFERENCIAS BIBLIOGRAFICAS", "BIBLIOGRAFICAS"].includes(
           normalizeForDetection(b.text).replace(/^\d+(?:\.\d+)*\s*/, ""),
         ),
-      ))
-      ? []
-      : [sectionTitle("Referências")],
-    false,
-  );
+      );
+    return [pageBreak(), ...(hasEditorReferencesHeading ? [] : [sectionTitle("Referências")])];
+  })();
+  pushRun(referencesSectionChildren, false);
   pushRun(showReferences ? buildReferences(references) : [], false);
   pushRun(
     hasApendices
-      ? [pageBreak(), sectionTitle(appendixTitle(fields), "ufla_apendice_titulo"), ...buildSimpleParagraphs(fields.apendices)]
+      ? [pageBreak(), sectionTitle(appendixTitle(fields)), ...bodyContentParagraphs(fields.apendices)]
       : [],
     false,
   );
   pushRun(
     hasAnexos
-      ? [pageBreak(), sectionTitle("Anexos", "ufla_anexo_titulo"), ...buildSimpleParagraphs(fields.anexos)]
+      ? [pageBreak(), sectionTitle("Anexos"), ...bodyContentParagraphs(fields.anexos)]
       : [],
     false,
   );
   const hasIndice = Boolean(fields.indice?.trim());
   pushRun(
     hasIndice
-      ? [pageBreak(), sectionTitle("Índice"), ...buildSimpleParagraphs(fields.indice)]
+      ? [pageBreak(), sectionTitle("Índice"), ...bodyContentParagraphs(fields.indice)]
       : [],
     false,
   );
@@ -2939,27 +3526,67 @@ export function createDocxDocument(input: DocxGenerationInput): Document {
 }
 
 export async function loadDefaultLogoAsset(): Promise<DocxLogoAsset | undefined> {
-  if (typeof fetch !== "function") return undefined;
-
-  // Em ambiente Node/Vitest não há documento nem base URL para resolver o caminho
-  // relativo /assets/ufla-logo.jpeg; o fetch lançaria Invalid URL apenas para poluir
-  // o stderr. O navegador mantém o carregamento real; fora dele usamos fallback silencioso.
-  if (typeof window === "undefined" || import.meta.env.MODE === "test") return undefined;
-
-  try {
-    const response = await fetch(DEFAULT_UFLA_LOGO_PATH);
-    if (!response.ok) return undefined;
-    return {
-      data: await response.arrayBuffer(),
-      width: UFLA_LOGO_WIDTH_PX,
-      height: UFLA_LOGO_HEIGHT_PX,
-    };
-  } catch (error) {
-    if (import.meta.env.DEV) {
-      console.error("Falha ao carregar o logo padrão da UFLA.", error);
+  // Navegador: o asset é servido pelo Vite em /assets/ufla-logo.jpeg.
+  if (typeof window !== "undefined" && typeof fetch === "function") {
+    try {
+      const response = await fetch(DEFAULT_UFLA_LOGO_PATH);
+      if (response.ok) {
+        return {
+          data: await response.arrayBuffer(),
+          width: UFLA_LOGO_WIDTH_PX,
+          height: UFLA_LOGO_HEIGHT_PX,
+        };
+      }
+    } catch (error) {
+      if (import.meta.env.DEV) {
+        console.error("Falha ao carregar o logo padrão da UFLA.", error);
+      }
     }
-    return undefined;
   }
+
+  // Node (vitest, tsx, scripts de auditoria): lê o MESMO arquivo do disco.
+  // Sem este fallback a capa sai SEM a logomarca, e a logomarca 7 cm × 2,85 cm é
+  // elemento OBRIGATÓRIO da capa (Manual UFLA 6ª ed. 3.1.1.1, item a). Os
+  // artefatos oficiais auditados são gerados em Node — por isso precisam do
+  // logo real, não apenas do texto "UNIVERSIDADE FEDERAL DE LAVRAS".
+  // O caminho é resolvido a partir de process.cwd() (scripts/vitest rodam na
+  // raiz do projeto) e, em seguida, relativo a este módulo.
+  try {
+    const fsModule = await import(/* @vite-ignore */ "node:fs/promises");
+    const pathModule = await import(/* @vite-ignore */ "node:path");
+    const urlModule = await import(/* @vite-ignore */ "node:url");
+
+    const moduleDir = (() => {
+      try {
+        return pathModule.dirname(urlModule.fileURLToPath(import.meta.url));
+      } catch {
+        return "";
+      }
+    })();
+
+    const candidates = [
+      pathModule.join(process.cwd(), "public", "assets", "ufla-logo.jpeg"),
+      ...(moduleDir ? [pathModule.join(moduleDir, "..", "public", "assets", "ufla-logo.jpeg")] : []),
+    ];
+
+    for (const candidate of candidates) {
+      try {
+        const data = await fsModule.readFile(candidate);
+        return {
+          data: new Uint8Array(data),
+          width: UFLA_LOGO_WIDTH_PX,
+          height: UFLA_LOGO_HEIGHT_PX,
+        };
+      } catch {
+        // tenta o próximo candidato
+      }
+    }
+  } catch {
+    // import dinâmico indisponível (bundle sem node:*) — segue sem logo.
+  }
+
+  // Último recurso: sem logo (a validação de capa reporta a ausência).
+  return undefined;
 }
 
 export async function generateDocxBlob(input: DocxGenerationInput): Promise<Blob> {

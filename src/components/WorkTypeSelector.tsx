@@ -34,9 +34,16 @@ const ACADEMIC_GROUPS: WorkTypeGroup[] = [
 interface WorkTypeSelectorProps {
   value: WorkTypeValue;
   onChange: (value: WorkTypeValue) => void;
+  /**
+   * Variante "dissertação por artigos" (Manual UFLA 6ª ed., pág. 26 e 91):
+   * permanece workType "dissertacao" (mesma estrutura pré-textual e exportador)
+   * com corpo organizado em artigos independentes.
+   */
+  articleBasedFormat?: boolean;
+  onArticleBasedFormatChange?: (enabled: boolean) => void;
 }
 
-export function WorkTypeSelector({ value, onChange }: WorkTypeSelectorProps) {
+export function WorkTypeSelector({ value, onChange, articleBasedFormat = false, onArticleBasedFormatChange }: WorkTypeSelectorProps) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -79,6 +86,23 @@ export function WorkTypeSelector({ value, onChange }: WorkTypeSelectorProps) {
         <p className="work-type-warning">
           Use este modelo para rascunho editável. A versão final exige revisão de orientador, banca, ficha catalográfica e sumário.
         </p>
+      ) : null}
+      {value === "dissertacao" ? (
+        <div className="work-type-variant">
+          <label className="work-type-variant-toggle" htmlFor="work-type-article-format">
+            <input
+              id="work-type-article-format"
+              type="checkbox"
+              checked={articleBasedFormat}
+              disabled={!onArticleBasedFormatChange}
+              onChange={(event) => onArticleBasedFormatChange?.(event.target.checked)}
+            />
+            <span>Dissertação por artigos</span>
+          </label>
+          <p className="work-type-hint work-type-variant-hint">
+            Formato em que os programas de pós-graduação organizam a dissertação em artigos independentes (NBR 6022), cada um com próprio sumário interno e lista de &ldquo;Referências&rdquo;. O sumário principal deve dividir o trabalho em partes (ex.: PRIMEIRA PARTE; SEGUNDA PARTE – ARTIGOS; TERCEIRA PARTE). Artigos encaminhados e/ou aceitos para publicação podem manter as referências conforme as normas do periódico (Manual de Normalização da UFLA, pág. 91). Capa, folha de rosto, ficha, aprovação, resumo, abstract, sumário e demais regras de formatação seguem inalterados.
+          </p>
+        </div>
       ) : null}
       {isResearchProject(value) ? (
         <p className="work-type-info">

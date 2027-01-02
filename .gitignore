@@ -51,3 +51,8 @@ artifacts/
 test-results/
 playwright-report/
 backup-*.tar.gz
+
+# Fixtures locais de trabalho (mantidas em disco; nao versionar)
+/A lavagem do ouro e a lavagem da memória.docx
+/dissertacao-dissertacao-coxia-versao-revisada-v1-7(1).docx
+/resumo-expandido-cpg-ufla-4-a-6-paginas-a-lavagem-do-ouro-e-a-lavagem-da-memoria.docx

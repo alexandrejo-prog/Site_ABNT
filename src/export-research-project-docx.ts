@@ -96,7 +96,7 @@ function coverChildren(input: DocxGenerationInput): Paragraph[] {
     centered(cleanMojibakeText((fields.author || "Autor").toUpperCase()), true, AUTHOR_SIZE, 1250, 1600),
     centered(cleanMojibakeText((fields.title || "Título do trabalho").toUpperCase()), true, TITLE_SIZE, 0, 240),
     ...(fields.subtitle ? [centered(cleanMojibakeText(fields.subtitle.toUpperCase()), false, BODY_SIZE, 0, 240)] : []),
-    centered(cleanMojibakeText((fields.location || "LAVRAS - MG").toUpperCase()), true, AUTHOR_SIZE, 2500, 120),
+    centered(cleanMojibakeText((fields.location || "LAVRAS - MG").toUpperCase()), true, AUTHOR_SIZE, 4000, 120),
     centered(cleanMojibakeText(fields.year || new Date().getFullYear().toString()), true, AUTHOR_SIZE, 0, 0),
   ];
 }
@@ -120,7 +120,7 @@ function titlePageChildren(fields: DocxGenerationInput["fields"]): Paragraph[] {
 }
 
 function projectTableOfContents(): TableOfContents {
-  return new TableOfContents("", {
+  return new TableOfContents("TOC", {
     headingStyleRange: "1-3",
     hyperlink: true,
     hideTabAndPageNumbersInWebView: false,
@@ -128,10 +128,33 @@ function projectTableOfContents(): TableOfContents {
   });
 }
 
+function projectSummaryTitle(): Paragraph {
+  return new Paragraph({
+    style: "TOC",
+    alignment: AlignmentType.CENTER,
+    spacing: { before: UFLA_RULES.spacing.beforePrimaryTitleTwip, after: UFLA_RULES.spacing.afterPrimaryTitleTwip, line: SINGLE_LINE },
+    children: [run("SUMÁRIO", true)],
+  });
+}
+
+function projectCatalogCardChildren(fields: DocxGenerationInput["fields"]): Paragraph[] {
+  const fichaText = cleanMojibakeText(fields.fichaCatalografica?.trim() || "Ficha catalográfica elaborada pela Biblioteca Universitária da UFLA.");
+  return [
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: UFLA_RULES.spacing.beforePrimaryTitleTwip, after: UFLA_RULES.spacing.afterPrimaryTitleTwip, line: SINGLE_LINE },
+      children: [run("Ficha catalográfica", true)],
+    }),
+    ...preTextualParagraphs(fichaText).map((line) => markupParagraph(line, false, 0)),
+  ];
+}
+
 function preTextualChildren(fields: DocxGenerationInput["fields"]): Array<Paragraph | TableOfContents> {
   const palavrasChave = normalizeKeywordSentence(fields.palavrasChave);
   const keywords = normalizeKeywordSentence(fields.keywords);
   return [
+    pageBreak(),
+    ...projectCatalogCardChildren(fields),
     pageBreak(),
     unnumberedTitle("Resumo"),
     ...preTextualParagraphs(fields.resumo).map((line) => markupParagraph(line, true, 0)),
@@ -140,7 +163,7 @@ function preTextualChildren(fields: DocxGenerationInput["fields"]): Array<Paragr
     ...preTextualParagraphs(fields.abstractText).map((line) => markupParagraph(line, true, 0)),
     ...(keywords ? [new Paragraph({ alignment: AlignmentType.BOTH, spacing: { line: SINGLE_LINE, after: UFLA_RULES.spacing.afterParagraphTwip }, indent: { firstLine: 0 }, children: [run("Keywords: ", true), ...textRunsFromMarkup(keywords)] })] : []),
     pageBreak(),
-    unnumberedTitle("Sumário"),
+    projectSummaryTitle(),
     // O Projeto de pesquisa usa sumário atualizável para evitar paginação falsa.
     // Abra no Word/LibreOffice e atualize os campos para preencher páginas reais.
     projectTableOfContents(),

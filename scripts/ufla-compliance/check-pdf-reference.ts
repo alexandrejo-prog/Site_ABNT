@@ -47,9 +47,9 @@ export async function runPdfReferenceGate(refresh = false): Promise<{
   const compare = await runPreviewDocxCompare();
   if (!compare.wordAvailable) {
     return {
-      passed: true,
+      passed: false,
       action: "skipped-no-word",
-      failures: ["Word indisponível — gate do PDF não re-verificável; o digest do DOCX cobre o lado gerado."],
+      failures: ["Word indisponível — gate do PDF NÃO validado (skipped-no-word); conformidade plena não pode ser aprovada."],
       wordAvailable: false,
       refreshed: false,
     };

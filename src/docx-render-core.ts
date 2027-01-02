@@ -5,6 +5,7 @@ import {
   BorderStyle,
   InternalHyperlink,
   IParagraphOptions,
+  ITableBordersOptions,
   Math as DocxMath,
   MathBase,
   MathFraction,
@@ -48,8 +49,8 @@ export function splitParagraphs(value: string): string[] {
     .filter(Boolean);
 }
 
-export function hasText(value: string): boolean {
-  return value.trim().length > 0;
+export function hasText(value?: string | null): boolean {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 export function plainRun(
@@ -206,7 +207,8 @@ export function simpleParagraph(
   return new Paragraph({
     style: "ufla_corpo_texto",
     alignment: AlignmentType.BOTH,
-    spacing: { line: UFLA_RULES.spacing.singleLineTwip, after: UFLA_RULES.spacing.afterParagraphTwip },
+    spacing: { line: UFLA_RULES.spacing.bodyLineTwip, after: UFLA_RULES.spacing.afterParagraphTwip },
+    indent: { firstLine: UFLA_RULES.typography.paragraphFirstLineTwip },
     children: textRunsFromMarkup(text || " "),
     ...options,
   });
@@ -291,6 +293,17 @@ function nextCaptionNumericId(): number {
   return captionNumericId;
 }
 
+/**
+ * Reinicia o contador de `w:id` dos bookmarks de legenda ANTES de cada
+ * documento. Mesmo racional de `resetListBookmarkNumericId` (export-docx):
+ * o contador vive em nível de módulo e sem o reset duas gerações no mesmo
+ * processo produzem `document.xml` (e digest) diferentes — os testes de
+ * determinismo do preview reprovavam.
+ */
+export function resetCaptionNumericId(): void {
+  captionNumericId = 0;
+}
+
 export function captionParagraph(
   text: string,
   kind: CaptionKind = "illustration",
@@ -331,6 +344,8 @@ export function captionParagraph(
 }
 
 export function sourceParagraph(text: string, kind: CaptionKind = "illustration"): Paragraph {
+  const cleaned = cleanMojibakeText(text).trim();
+  const normalized = /^Fonte\s*:/i.test(cleaned) ? cleaned : cleaned ? `Fonte: ${cleaned}` : "Fonte: elaborado pelo autor.";
   return new Paragraph({
     style: kind === "table" ? "ufla_fonte_tabela" : "ufla_fonte_ilustracao",
     alignment: AlignmentType.LEFT,
@@ -338,7 +353,7 @@ export function sourceParagraph(text: string, kind: CaptionKind = "illustration"
     indent: { left: 454, right: 454 },
     children: [
       new TextRun({
-        text: cleanMojibakeText(text),
+        text: normalized,
         font: "Times New Roman",
         size: UFLA_RULES.typography.sourceFontSizePt * 2,
         color: "000000",
@@ -430,6 +445,57 @@ export function detectTabbedTableBlock(text: string): TabbedTableBlockParts | nu
   return { caption, rows, sourceLine };
 }
 
+/**
+ * Bordas de tabela/quadro conforme Manual UFLA 6ª ed. §3.2.10:
+ *
+ * > "A tabela não deve ser fechada lateralmente, como exemplificado na
+ * > Tabela 3.1. Além disso, deve apresentar dois traços duplos horizontais,
+ * > limitando a tabela, o primeiro para separar o topo e o segundo para
+ * > separar o rodapé."
+ *
+ * Portanto:
+ * - rótulo `Tabela <n>` -> aberta lateralmente (sem traços verticais), com
+ *   traço duplo em topo e rodapé e traço simples interno horizontal;
+ * - `Quadro <n>` ou rótulo não reconhecível -> fechada (traço simples em
+ *   todos os lados), que é o padrão do próprio Manual para Quadros.
+ */
+/** Especificação de borda individual (o enum `BorderStyle` só vale como
+ *  valor neste projeto — o tipo é derivado de `ITableBordersOptions`). */
+export type TableBorderSpec = NonNullable<ITableBordersOptions["top"]>;
+
+export function tableBordersForCaption(
+  caption: string,
+  mode: "closed" | "auto" = "closed",
+  solid: TableBorderSpec = {
+    style: BorderStyle.SINGLE,
+    size: 4,
+    color: "000000",
+  },
+): ITableBordersOptions {
+  const isTabela = mode === "auto" && /^\s*tabela\s*\d+/i.test(caption.trim());
+  if (!isTabela) {
+    return {
+      top: solid,
+      bottom: solid,
+      left: solid,
+      right: solid,
+      insideHorizontal: solid,
+      insideVertical: solid,
+    };
+  }
+
+  const none = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
+  const double = { style: BorderStyle.DOUBLE, size: 4, color: solid.color };
+  return {
+    top: double,
+    bottom: double,
+    left: none,
+    right: none,
+    insideHorizontal: solid,
+    insideVertical: none,
+  };
+}
+
 export function tabbedTableBlock(
   text: string,
   options: {
@@ -439,9 +505,39 @@ export function tabbedTableBlock(
     font?: string;
     sourceFallback?: string;
     captionRenderer?: (captionText: string, kind: CaptionKind, bookmarkId?: string) => Paragraph;
+    /**
+     * Modo de borda (Manual UFLA 6ª ed. §3.2.10).
+     * - `"closed"` (padrão): todas as bordas em traço simples — usada para Quadros
+     *   (quadro é "moldura" e o próprio Manual apresenta Quadros fechados).
+     * - `"auto"`: decide pelo rótulo da legenda — `Tabela <n>` fica ABERTA
+     *   lateralmente com traço duplo em topo/rodapé, como exige a norma:
+     *   "A tabela não deve ser fechada lateralmente... dois traços duplos
+     *   horizontais, limitando a tabela, o primeiro para separar o topo e o
+     *   segundo para separar o rodapé".
+     */
+    borders?: "closed" | "auto";
+    /** Alinhamento dos parágrafos das células (padrão: esquerda). */
+    cellAlignment?: "left" | "center";
+    /** Fonte da linha "Fonte:" (padrão: a mesma `font` do corpo). */
+    sourceFont?: string;
+    /** Alinhamento da linha "Fonte:" (padrão: esquerda). */
+    sourceAlignment?: "left" | "center";
   } = {},
 ): Array<Paragraph | Table> {
-  const { captionPrefix = "", bodySize = 24, sourceSize = UFLA_RULES.typography.sourceFontSizePt * 2, font = "Times New Roman", sourceFallback, captionRenderer } = options;
+  const {
+    captionPrefix = "",
+    bodySize = 24,
+    sourceSize = UFLA_RULES.typography.sourceFontSizePt * 2,
+    font = "Times New Roman",
+    sourceFallback,
+    captionRenderer,
+    borders: borderMode = "closed",
+    cellAlignment = "left",
+    sourceFont,
+    sourceAlignment = "left",
+  } = options;
+  const cellParagraphAlignment = cellAlignment === "center" ? AlignmentType.CENTER : AlignmentType.LEFT;
+  const sourceParagraphAlignment = sourceAlignment === "center" ? AlignmentType.CENTER : AlignmentType.LEFT;
   const detected = detectTabbedTableBlock(text);
   if (!detected) return splitParagraphs(text).map((line) => simpleParagraph(line));
 
@@ -457,7 +553,7 @@ export function tabbedTableBlock(
         margins: { top: 40, bottom: 40, left: 80, right: 80 },
         children: [
           new Paragraph({
-            alignment: AlignmentType.LEFT,
+            alignment: cellParagraphAlignment,
             spacing: { line: 240, after: 0 },
             children: [
               new TextRun({
@@ -475,6 +571,7 @@ export function tabbedTableBlock(
   });
 
   const SOLID_BORDER = { style: BorderStyle.SINGLE, size: 4, color: "000000" };
+  const borders = tableBordersForCaption(detected.caption, borderMode, SOLID_BORDER);
 
   const kind: CaptionKind = /^(quadro|tabela)\s+\d+/i.test(detected.caption.trim()) ? "table" : "illustration";
   const renderCaption = captionRenderer ?? captionParagraph;
@@ -482,14 +579,7 @@ export function tabbedTableBlock(
     renderCaption(captionPrefix + detected.caption, kind, captionBookmarkIdFromText(captionPrefix + detected.caption)),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
-      borders: {
-        top: SOLID_BORDER,
-        bottom: SOLID_BORDER,
-        left: SOLID_BORDER,
-        right: SOLID_BORDER,
-        insideHorizontal: SOLID_BORDER,
-        insideVertical: SOLID_BORDER,
-      },
+      borders,
       rows: tableRows,
     }),
   ];
@@ -499,12 +589,12 @@ export function tabbedTableBlock(
     result.push(
       new Paragraph({
         style: "ufla_fonte_tabela",
-        alignment: AlignmentType.LEFT,
+        alignment: sourceParagraphAlignment,
         spacing: { before: 120, after: 120, line: 240 },
         children: [
           new TextRun({
             text: cleanMojibakeText(sourceLine),
-            font,
+            font: sourceFont ?? font,
             size: sourceSize,
             color: "000000",
           }),

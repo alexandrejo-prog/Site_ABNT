@@ -13,8 +13,9 @@ description: Desenvolvimento do Site_ABNT - editor e normalizador acadêmico con
 
 Editor/normalizador acadêmico que exporta DOCX em **conformidade plena com o Manual de Normalização da UFLA (6ª ed.)** e ABNT vigente — diretiva principal (§8, regra 9). Página padrão: **A4** (outros tamanhos cancelados por ora — pendência opcional futura).
 
-- **Números (27/08):** 228 arquivos, 1801 testes (10 skipped), lint 0/0, e2e 13/13, auditoria **13/13 gates**, `sourceFingerprint 5c8fd96d70a81f61`. Canônico: `docs/STATUS_ATUAL.md` (números); evidência: `artifacts/ufla-compliance/report.md`. (Rodada 16/08: 217 arquivos, 1731 testes, `a0eb33bd…` — histórico no git.)
-- **Como ler (TOC):** §1 visão · §2 estrutura de diretórios · §3 tipos de trabalho · §4 regras UFLA/ABNT · §5 ferramenta de conformidade · §6 pendências + rodada atual (7a) · §7 comandos · §8 regras para a IA.
+- **Números (2027-01-01 — última auditoria completa, hash `ba62e732a22c94a8`):** **APROVADO — FULL COMPLIANCE GATE APROVADO (13/13 gates passed)**; PR #22 em `d4d5c30` tem fingerprint `50807f631e810c6f` **pendente de confirmação pelo `verify-word`** (sem `overall: passed` para o novo hash). Auditoria `npm run ufla:audit`: exit 0, `overall: passed`, **13/13 gates passed / 0 failed**; `sourceFingerprint` **`ba62e732a22c94a8`**; `report.md` regenerado em `2027-01-01T21:52:09.820Z`. `npm test` (codeGate): **1941 passed / 10 skipped / 0 failed (239 arquivos; 1951 testes)**. `tsc` principal/scripts e `eslint` src+tests: 0 erros. Canônico: `docs/STATUS_ATUAL.md`; defeitos: `docs/DEFEITOS_CONHECIDOS.md`; histórico: `CHANGELOG.md`.
+- **PR #22 e fingerprint:** commit `d4d5c30` corrige `acquireLock()` com `mkdirSync(dirname(LOCK), { recursive: true })` antes do `.audit.lock` (evita `ENOENT` em checkout limpo); fingerprint calculado da fonte: **`50807f631e810c6f`**, **pendente de confirmação pelo `verify-word`**. Última auditoria completa preservada em `ba62e732a22c94a8` (`c692491`, inclui a remoção de `src/original-file-store.ts`, sem imports; hash anterior `6f03d1100d21144e`). Follow-up: `docs/FOLLOWUP_CI_PR22.md`.
+- **Como ler (TOC):** §1 visão · §2 estrutura de diretórios · §3 tipos de trabalho · §4 regras UFLA/ABNT · §5 ferramenta de conformidade · §6 pendências + rodada atual (8a) · §7 comandos · §8 regras para a IA.
 - **Histórico de rodadas:** arquivado (6a–6p e 6q–6w) — ler sob demanda em `docs/historico/contexto-rodadas/` (`contexto-6a-6p.md` e `contexto-6q-6w.md`).
 
 ---
@@ -24,7 +25,7 @@ Editor/normalizador acadêmico que exporta DOCX em **conformidade plena com o Ma
 - **Objetivo:** Editor e normalizador de trabalhos acadêmicos que exporta documentos DOCX em conformidade estrita com o Manual de Normalização da UFLA (6ª edição) e normas ABNT vigentes.
 - **Tecnologias:** React 18, TypeScript 5, Vite, biblioteca `docx`, Tiptap (editor rich-text), Vitest, KaTeX (equações no preview), Playwright (e2e), pdf.js (análise física de PDF), Word COM (renderização/PDF de referência).
 - **Deploy:** Vercel (SPA)
-- **Testes:** 212 arquivos, 1699 testes (10 skipped) — `npm run verify`, `npm test`, `npm run e2e` (Playwright 13 fluxos), `npm run ufla:audit` (13 gates). Estado completo: `docs/STATUS_ATUAL.md` (canônico).
+- **Testes:** 239 arquivos, 1951 testes (1941 passed, 0 failed, 10 skipped no `npm test`/codeGate) — `npm run verify`, `npm test`, `npm run e2e` (Playwright), `npm run ufla:audit` (Word COM + PDF físico + gates). Estado completo: `docs/STATUS_ATUAL.md` (canônico); defeitos: `docs/DEFEITOS_CONHECIDOS.md`.
 
 ---
 
@@ -138,6 +139,13 @@ As pendências abaixo constam no checklist normativo (status canônico: `docs/ST
 5. **Citação Direta Curta:** validação completa autor‑data‑página **[x]** (implementado em 03/08 — `validateShortCitation` em `validators.ts`; histórico: 6e em `docs/historico/contexto-rodadas/contexto-6a-6p.md`).  
 6. **Resumos:** validação da extensão (150‑500 palavras) **[x]** (validada).
 
+### Última auditoria completa (2027-01-01) — APROVADO (13/13 gates, hash ba62e732a22c94a8)
+- **Estado do PR #22 em `d4d5c30`:** `ENOENT` do `.audit.lock` corrigido em `acquireLock()`; fingerprint da fonte **`50807f631e810c6f`** aguardando confirmação do `verify-word` no runner (não declarar `overall: passed` para o novo hash).
+- **Bloqueios reais:** nenhum. `perTypeGate` 15/15 passed (antes falhavam `tcc`, `projeto_pesquisa`, `monografia_draft`, `dissertacao_draft`, `tese_draft`); `ooxmlGate` 0 achados (antes 5: `body-spacing-1-5`, `body-first-line-indent`, `body-justified`, `toc-style`, `table-source`); `previewDiffGate` 6/6 templates (Δpáginas = 0); `codeGate`/`fullComplianceGate` passed.
+- **Testes:** `npm test` 1941 passed / 10 skipped / 0 failed (239 arquivos; 1951 testes).
+- **Evidência:** Word COM abriu sem reparo; 276 páginas sem overlaps/cutoffs/em branco; `perTypePhysicalGate` 15/15; `tocPageConsistencyGate` 11 seções principais, 0 divergências; preservação de conteúdo; formatos cruzados; referência PDF; cobertura DOCX→PDF; notas físicas.
+- Detalhes completos em `docs/DEFEITOS_CONHECIDOS.md`; evidência em `artifacts/ufla-compliance/report.md`.
+
 ---
 
 ## 6a–6p. HISTÓRICO DE RODADAS ARQUIVADO (01/08 a 15/08/2026)
@@ -204,6 +212,17 @@ Apontamento do usuário sobre o espaçamento 1,5 nas afiliações CPG com a inst
 4. **Check reforçado** — `scripts/cpg-compliance-check.mjs`: `AFFILIATION_1_5_SPACING` valida 360 nas afiliações centralizadas (resumo simples); novos `NO_1_5_SPACING_ANYWHERE` e `AFFILIATION_SINGLE_SPACING` (zero 360 + afiliações simples nos demais). 5 DOCX de exemplo → **94/94 PASS** (antes 90, +4 checks).
 5. **Testes novos** — `tests/export/cpg-first-page.test.ts`: afiliação `w:line="240"` no resumo expandido e sem `w:line="360"`; afiliação `w:line="360"` no resumo simples.
 
+## 7aa. DISSERTAÇÃO POR ARTIGOS — VARIANTE DO TIPO DISSERTAÇÃO (24/10/2026)
+
+Opção **"Dissertação por artigos"** habilitada no seletor (checkbox sob o tipo Dissertação), conforme Manual UFLA 6ª ed. (pág. 26: o programa define texto integral OU artigos; pág. 91: lista de "Referências" própria ao fim de cada artigo, podendo manter as normas do periódico quando encaminhado/aceito). Decisão: `docs/decisions/014-dissertacao-por-artigos.md`.
+
+1. **VARIANTE, NÃO TIPO NOVO** — `fields.workType` permanece `"dissertacao"`; a variante é o campo opcional `articleBasedFormat` em `AcademicFields` (`src/ufla-rules.ts`) com helper `isArticleBasedDissertation`. Exportador, preview e gates da auditoria NÃO mudam (o DOCX segue todo o fluxo já auditado da dissertação)
+2. **UI** — checkbox `work-type-article-format` em `src/components/WorkTypeSelector.tsx` (props `articleBasedFormat`/`onArticleBasedFormatChange`); wiring em `src/App.tsx` via `setFields`; CSS `src/styles.css` (`work-type-variant*`)
+3. **Validação (SÓ AVISOS)** — `addArticleBasedIssues` em `src/validators.ts`: `article-based-articles-missing` (nenhum cabeçalho "ARTIGO N" no corpo) e `article-based-references-missing` (artigo sem lista própria de “Referências” ao fim; lista geral do fim não substitui a do artigo). Heurística do cabeçalho: sintaxe `#` OU linha curta (≤ 90) sem pontuação final; "ARTIGOS" (plural) é título de parte e não inicia bloco
+4. **Falso positivo suprimido** — `document-structure-content-after-references` NÃO se aplica à variante (a lista do artigo é seguida pelo artigo seguinte por definição)
+5. **Testes** — `tests/unit/article-based-dissertation.test.ts` (7); verificação parcial: `tsc` 0 erros, lint 0/0, build OK, `tests/unit` + `tests/rendering` 473/473. **Testes reais com o DOCX do usuário (`Dissertação_coxia_v1.docx`):** round-trip real (3 artigos com “# REFERÊNCIAS” própria detectados, 0 avisos), validador **APROVADO 68 ✅ / 0 ❌**, PDF via Word COM **111 folhas A4** (sem reparos), **e2e 14/14** — detalhes no `docs/RELATORIO_FINAL_DISSERTACAO_POR_ARTIGOS.md`. - **Moldura automática das partes** (PRIMEIRA PARTE; SEGUNDA PARTE – ARTIGOS; TERCEIRA PARTE): **implementado** — exportador insere títulos `ufla_titulo_primario` para cada parte
+- **Palavras-chave e keywords** no formato Manual UFLA 3.1.2.1.8/3.1.2.1.9: **implementado** — alinhamento justificado, espaçamento simples, sem recuo, termos separados por `; `, negrito em `Keywords`, formato aplicado às linhas de palavras-chave dentro dos artigos
+- fixture no `run-gate-per-type.ts` (a variante reusa o fluxo auditado da dissertação; o flag não altera o DOCX gerado)
 ---
 
 ## 7. COMANDOS ÚTEIS
@@ -214,7 +233,7 @@ npm run build            # Executa o build de produção (tsc build + vite compi
 npm run verify           # Executa testes e build (validador oficial de PR)
 npm run e2e              # Playwright 13 fluxos no navegador real (axe incluído)
 npm run ufla:audit       # Auditoria completa UFLA (lint → typecheck → regenerate Word COM → gates; 13 gates)
-npm run ufla:pdfref      # Gate de regressão do PDF de referência (requer Word; runner self-hosted)
+npm run ufla:pdfref      # Gate de regressão do PDF de referência (requer Word; sem Word retorna passed:false/exit 1)
 npm run skill:validate   # Valida um DOCX; use --type para classificar itens estruturais: --type=artigo|resumo_cpg|projeto_pesquisa|...
 ```
 

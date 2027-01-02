@@ -1,9 +1,9 @@
 {
   "schema": "ufla-audit/preview-snapshot/v1",
-  "generatedAt": "2026-08-27T19:32:08.568Z",
+  "generatedAt": "2027-01-01T21:54:01.454Z",
   "templates": {
     "monografia": {
-      "previewPages": 9,
+      "previewPages": 10,
       "pageNumbers": [
         null,
         null,
@@ -13,7 +13,8 @@
         null,
         null,
         6,
-        7
+        7,
+        8
       ],
       "signatures": [
         "7aa674e1430460a9",
@@ -22,20 +23,21 @@
         "a6138010c7496fd0",
         "2ab9f50b6b481b8f",
         "8358f5ac0c184de8",
-        "c34fe2a51968f2fa",
-        "2ed3ae95d06023e5",
-        "e3cb32a5633963ed"
+        "b9465548570f7168",
+        "96baa6c871b0f656",
+        "07a465606b796884",
+        "9da051400c58b0ce"
       ],
-      "docxDigest": "445b2058f59dfadb",
+      "docxDigest": "d4c5a64262fc3683",
       "pdfPages": 10,
       "pdfSignatures": [
         "92f58b989b70e122",
         "c51258c4f033b0ef",
-        "ddbea74edc07ec08",
-        "c1353f670f295ae8",
+        "f54de725d2f0a174",
+        "b6f88fdee32c8362",
         "2ab9f50b6b481b8f",
         "8358f5ac0c184de8",
-        "b9465548570f7168",
+        "6bd9aeed1be1767c",
         "96baa6c871b0f656",
         "07a465606b796884",
         "9da051400c58b0ce"
@@ -52,11 +54,11 @@
         7,
         8
       ],
-      "similarity": 0.962,
-      "pageDelta": 1
+      "similarity": 0.975,
+      "pageDelta": 0
     },
     "dissertacao": {
-      "previewPages": 10,
+      "previewPages": 11,
       "pageNumbers": [
         null,
         null,
@@ -67,31 +69,33 @@
         null,
         null,
         7,
-        8
+        8,
+        9
       ],
       "signatures": [
         "7aa674e1430460a9",
-        "f4a817a6072cd616",
+        "a45c71388e7d412a",
         "8dbb50621b4c2fd3",
         "a6138010c7496fd0",
         "2ab9f50b6b481b8f",
         "8358f5ac0c184de8",
         "32ad7e18326045f7",
-        "18adcb0da652ab99",
-        "5b91e34ad967ed51",
-        "9da051400c58b0ce"
+        "64b2f7f4eeda8328",
+        "a8ea7be41642767d",
+        "ae23afddcfc2aa8d",
+        "e4bf37a6a504162f"
       ],
-      "docxDigest": "a85e8a03e563fe98",
+      "docxDigest": "e610f95196b1fae5",
       "pdfPages": 11,
       "pdfSignatures": [
         "92f58b989b70e122",
-        "f4a817a6072cd616",
+        "a45c71388e7d412a",
         "878b3dea4bf4e67d",
-        "87d5f1e3c2fdc1e4",
+        "fd89948365e0dfdb",
         "2ab9f50b6b481b8f",
         "8358f5ac0c184de8",
         "32ad7e18326045f7",
-        "64b2f7f4eeda8328",
+        "1b36e6ca01474f80",
         "a8ea7be41642767d",
         "ae23afddcfc2aa8d",
         "e4bf37a6a504162f"
@@ -109,11 +113,11 @@
         8,
         9
       ],
-      "similarity": 0.978,
-      "pageDelta": 1
+      "similarity": 0.969,
+      "pageDelta": 0
     },
     "tese": {
-      "previewPages": 10,
+      "previewPages": 11,
       "pageNumbers": [
         null,
         null,
@@ -124,31 +128,33 @@
         null,
         null,
         7,
-        8
+        8,
+        9
       ],
       "signatures": [
         "7aa674e1430460a9",
-        "72e3c6956ff77dbb",
+        "b06f132befb9df59",
         "8dbb50621b4c2fd3",
         "a6138010c7496fd0",
         "2ab9f50b6b481b8f",
         "8358f5ac0c184de8",
         "32ad7e18326045f7",
-        "18adcb0da652ab99",
-        "5b91e34ad967ed51",
-        "9da051400c58b0ce"
+        "64b2f7f4eeda8328",
+        "a8ea7be41642767d",
+        "ae23afddcfc2aa8d",
+        "e4bf37a6a504162f"
       ],
-      "docxDigest": "1f6ae822062bc454",
+      "docxDigest": "f3f39102ed6fb6c5",
       "pdfPages": 11,
       "pdfSignatures": [
         "92f58b989b70e122",
-        "72e3c6956ff77dbb",
+        "b06f132befb9df59",
         "77337046b47db471",
-        "264befffd0a3365e",
+        "36d355805db41885",
         "2ab9f50b6b481b8f",
         "8358f5ac0c184de8",
         "32ad7e18326045f7",
-        "64b2f7f4eeda8328",
+        "1b36e6ca01474f80",
         "a8ea7be41642767d",
         "ae23afddcfc2aa8d",
         "e4bf37a6a504162f"
@@ -166,20 +172,18 @@
         8,
         9
       ],
-      "similarity": 0.968,
-      "pageDelta": 1
+      "similarity": 0.959,
+      "pageDelta": 0
     },
     "artigo": {
-      "previewPages": 2,
+      "previewPages": 1,
       "pageNumbers": [
-        1,
-        2
+        1
       ],
       "signatures": [
-        "70576ebb794b4e49",
-        "54e94f7be60ffbbd"
+        "4859fe77758bb251"
       ],
-      "docxDigest": "96877c48bad7c778",
+      "docxDigest": "56eb18d67421236b",
       "pdfPages": 1,
       "pdfSignatures": [
         "4859fe77758bb251"
@@ -188,19 +192,17 @@
         1
       ],
       "similarity": 1,
-      "pageDelta": 1
+      "pageDelta": 0
     },
     "resumo_expandido_cpg": {
-      "previewPages": 2,
+      "previewPages": 1,
       "pageNumbers": [
-        1,
-        2
+        null
       ],
       "signatures": [
-        "da037b6fce314d70",
-        "54e94f7be60ffbbd"
+        "f25396d4263dbad7"
       ],
-      "docxDigest": "02c4a94950f10d07",
+      "docxDigest": "1130ed8dbc8fc3f9",
       "pdfPages": 1,
       "pdfSignatures": [
         "7605139a089da353"
@@ -209,41 +211,12 @@
         null
       ],
       "similarity": 0.92,
-      "pageDelta": 1
+      "pageDelta": 0
     },
     "projeto_pesquisa": {
-      "previewPages": 7,
+      "previewPages": 9,
       "pageNumbers": [
         null,
-        null,
-        null,
-        null,
-        null,
-        1,
-        2
-      ],
-      "signatures": [
-        "7aa674e1430460a9",
-        "48dcadd6d0c2a01c",
-        "2ab9f50b6b481b8f",
-        "8358f5ac0c184de8",
-        "00487d50c9c4f93a",
-        "3fd65c3e9e669da5",
-        "09f16bcf28d69609"
-      ],
-      "docxDigest": "34d878d59af3e8fa",
-      "pdfPages": 8,
-      "pdfSignatures": [
-        "92f58b989b70e122",
-        "48dcadd6d0c2a01c",
-        "2ab9f50b6b481b8f",
-        "8358f5ac0c184de8",
-        "00e4aed590300205",
-        "e061fb65610f6994",
-        "909a0ce6e0bfacaf",
-        "93b2ac1666a9e161"
-      ],
-      "pdfPageNumbers": [
         null,
         null,
         null,
@@ -253,8 +226,43 @@
         2,
         3
       ],
-      "similarity": 0.967,
-      "pageDelta": 1
+      "signatures": [
+        "7aa674e1430460a9",
+        "48dcadd6d0c2a01c",
+        "f54de725d2f0a174",
+        "2ab9f50b6b481b8f",
+        "8358f5ac0c184de8",
+        "2a461c5c8597ef34",
+        "e061fb65610f6994",
+        "e34ed8a60d575510",
+        "93b2ac1666a9e161"
+      ],
+      "docxDigest": "c48982da8c277860",
+      "pdfPages": 9,
+      "pdfSignatures": [
+        "92f58b989b70e122",
+        "48dcadd6d0c2a01c",
+        "f54de725d2f0a174",
+        "2ab9f50b6b481b8f",
+        "8358f5ac0c184de8",
+        "4cc5c25ae6659789",
+        "e061fb65610f6994",
+        "e34ed8a60d575510",
+        "93b2ac1666a9e161"
+      ],
+      "pdfPageNumbers": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        1,
+        2,
+        3
+      ],
+      "similarity": 0.985,
+      "pageDelta": 0
     }
   }
 }

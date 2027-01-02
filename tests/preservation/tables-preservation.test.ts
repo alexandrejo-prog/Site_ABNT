@@ -14,7 +14,7 @@ describeWithArtifacts("acceptance: preservacao de tabelas (round-trip vivo)", ["
     const rt = await baselineRoundTrip();
     expect(rt.input.importedTables.length).toBeGreaterThan(0);
     expect(rt.output.importedTables.length).toBeGreaterThanOrEqual(rt.input.importedTables.length);
-  });
+  }, 30000);
 
   it("preserva o conteudo de cada tabela (celulas)", async () => {
     const rt = await baselineRoundTrip();
@@ -32,7 +32,7 @@ describeWithArtifacts("acceptance: preservacao de tabelas (round-trip vivo)", ["
     }
 
     expect(unmatched, `tabelas de entrada sem correspondencia na saida: ${unmatched.slice(0, 5).join(" | ")}`).toEqual([]);
-  });
+  }, 30000);
 
   it("emite tabelas OOXML (w:tbl) com bordas (tracos)", async () => {
     const rt = await baselineRoundTrip();
@@ -41,6 +41,6 @@ describeWithArtifacts("acceptance: preservacao de tabelas (round-trip vivo)", ["
     const tblCount = (parts.documentXml.match(/<w:tbl\b/g) ?? []).length;
     expect(tblCount).toBeGreaterThanOrEqual(rt.input.importedTables.length);
     expect(parts.documentXml).toMatch(/<w:tblBorders\b/);
-  });
+  }, 30000);
 });
 

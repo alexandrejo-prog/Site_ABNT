@@ -2,6 +2,7 @@ import {
   AcademicFields,
   WorkTypeValue,
   isAdvisorRequired,
+  isArticleBasedDissertation,
   isCpgWork,
   isResearchProject,
   isUflaCollectionWork,
@@ -554,19 +555,25 @@ function addDocumentStructureIssues(fields: AcademicFields, editorText: string, 
   }
 
   const normalizedHeadings = headingLabels.map((line) => stripHeadingSyntax(line));
-  const refHeadingIndex = normalizedHeadings.findIndex((line) => /^REFERENCIAS|BIBLIOGRAFICAS/.test(line));
-  if (refHeadingIndex >= 0 && refHeadingIndex < normalizedHeadings.length - 1) {
-    const afterRefs = normalizedHeadings.slice(refHeadingIndex + 1);
-    if (afterRefs.some((line) => line.length > 0 && !/^APENDICE|ANEXO|GLOSSARIO|INDICE/.test(line))) {
-      issues.push({
-        severity: "warning",
-        code: "document-structure-content-after-references",
-        fieldKey: FIELD_TARGET_EDITOR,
-        message: "Há conteúdo textual após a seção de referências.",
-        what: "O editor contém seções depois de REFERÊNCIAS.",
-        why: "As referências devem ser a última seção pós-textual antes de apêndices/anexos.",
-        action: "Mova conteúdo eventual para apêndices/anexos ou remova seções após REFERÊNCIAS.",
-      });
+  // No formato "por artigos", a lista de "Referências" aparece ao fim de CADA
+  // artigo (Manual UFLA §5, pág. 91); o artigo seguinte começa logo depois e o
+  // aviso "conteúdo após referências" (feito para a lista única final) geraria
+  // falso positivo — não se aplica à variante.
+  if (!isArticleBasedDissertation(fields.workType, fields.articleBasedFormat)) {
+    const refHeadingIndex = normalizedHeadings.findIndex((line) => /^REFERENCIAS|BIBLIOGRAFICAS/.test(line));
+    if (refHeadingIndex >= 0 && refHeadingIndex < normalizedHeadings.length - 1) {
+      const afterRefs = normalizedHeadings.slice(refHeadingIndex + 1);
+      if (afterRefs.some((line) => line.length > 0 && !/^APENDICE|ANEXO|GLOSSARIO|INDICE/.test(line))) {
+        issues.push({
+          severity: "warning",
+          code: "document-structure-content-after-references",
+          fieldKey: FIELD_TARGET_EDITOR,
+          message: "Há conteúdo textual após a seção de referências.",
+          what: "O editor contém seções depois de REFERÊNCIAS.",
+          why: "As referências devem ser a última seção pós-textual antes de apêndices/anexos.",
+          action: "Mova conteúdo eventual para apêndices/anexos ou remova seções após REFERÊNCIAS.",
+        });
+      }
     }
   }
 
@@ -579,6 +586,74 @@ function addDocumentStructureIssues(fields: AcademicFields, editorText: string, 
       what: "O trabalho não possui título informado.",
       why: "Capa e folha de rosto dependem do título para compor a estrutura pré-textual.",
       action: "Preencha o campo Título antes de gerar o DOCX.",
+    });
+  }
+}
+
+/** Detecção de cabeçalho de artigo no formato "por artigos" (stripped, sem acentos).
+ *  "ARTIGO 1 – …", "ARTIGO – …", "ARTIGO UM – …" contam; "ARTIGOS" (plural, título
+ *  de parte como "SEGUNDA PARTE – ARTIGOS") NÃO inicia um bloco de artigo. */
+const ARTICLE_HEADING_RE = /^ARTIGO(?![A-Z])/;
+
+function isPerArticleReferencesHeading(stripped: string): boolean {
+  return stripped.length <= 40 && /^REFERENCIAS?\b/.test(stripped);
+}
+
+/**
+ * Estrutura da variante "dissertação por artigos" (Manual UFLA: pág. 26 — formato
+ * definido pelo programa; pág. 91 — lista de "Referências" própria ao fim de cada
+ * artigo, podendo manter as normas do periódico quando encaminhado/aceito).
+ * Sempre AVISOS (não bloqueiam a versão final): a conferência final é do autor.
+ */
+function addArticleBasedIssues(fields: AcademicFields, editorText: string, issues: ValidationIssue[]): void {
+  if (!isArticleBasedDissertation(fields.workType, fields.articleBasedFormat)) return;
+  if (!editorText.trim()) return;
+
+  // A linha deve parecer título: cabeçalho com sintaxe (#) OU título curto
+  // sem pontuação final — evita que uma frase do corpo começando com "Artigo
+  // 1 ..." seja tratada como novo bloco de artigo.
+  const rawLines = editorText.split(/\n+/).map((line) => line.trim());
+  const strippedLines = rawLines.map((line) => stripHeadingSyntax(line));
+  const articleHeadingIndexes: number[] = [];
+  rawLines.forEach((raw, index) => {
+    const stripped = strippedLines[index];
+    if (!stripped || !ARTICLE_HEADING_RE.test(stripped)) return;
+    const isMarkupHeading = /^#{1,3}\s+/.test(raw);
+    // stripHeadingSyntax remove o ponto final; teste de pontuação na LINHA bruta.
+    const plainTitleWithoutEndPunctuation = raw.length <= 90 && !/[.!?,;:]$/.test(raw);
+    if (isMarkupHeading || plainTitleWithoutEndPunctuation) articleHeadingIndexes.push(index);
+  });
+
+  if (articleHeadingIndexes.length === 0) {
+    issues.push({
+      severity: "warning",
+      code: "article-based-articles-missing",
+      fieldKey: FIELD_TARGET_EDITOR,
+      message: "Nenhum artigo foi identificado no corpo do texto da dissertação por artigos.",
+      what: "No formato por artigos, o corpo deve conter os artigos como seções independentes, identificadas por cabeçalho (ex.: 'ARTIGO 1 – Título do artigo').",
+      why: "O sumário da dissertação por artigos divide o trabalho em partes (ex.: PRIMEIRA PARTE; SEGUNDA PARTE – ARTIGOS; TERCEIRA PARTE) e cada artigo segue a estrutura da NBR 6022 (Manual UFLA, Modelos de sumário em formato de artigo).",
+      action: "Organize o corpo com cabeçalhos de artigo (ex.: '# ARTIGO 1 – Título do artigo'), com resumo/palavras-chave do artigo quando houver, seções próprias e a lista de “Referências” ao fim de cada um.",
+    });
+    return;
+  }
+
+  const missingReferences: string[] = [];
+  for (let order = 0; order < articleHeadingIndexes.length; order += 1) {
+    const blockStart = articleHeadingIndexes[order] + 1;
+    const blockEnd = order + 1 < articleHeadingIndexes.length ? articleHeadingIndexes[order + 1] : strippedLines.length;
+    const hasOwnReferences = strippedLines.slice(blockStart, blockEnd).some((stripped) => stripped && isPerArticleReferencesHeading(stripped));
+    if (!hasOwnReferences) missingReferences.push(`Artigo ${order + 1}`);
+  }
+
+  if (missingReferences.length > 0) {
+    issues.push({
+      severity: "warning",
+      code: "article-based-references-missing",
+      fieldKey: FIELD_TARGET_EDITOR,
+      message: `No formato por artigos, cada artigo deve ter a própria lista de “Referências”. Não encontrei em: ${missingReferences.join(", ")}.`,
+      what: `Artigos detectados no corpo: ${articleHeadingIndexes.length}; sem lista de “Referências” própria: ${missingReferences.join(", ")}.`,
+      why: "Em trabalhos em formatos alternativos, como artigos, deve haver lista própria no fim de cada um; a lista geral do fim do trabalho não substitui a do artigo (Manual UFLA §5, pág. 91).",
+      action: "Acrescente ao fim de cada artigo o título “REFERÊNCIAS” e a lista própria. Se o artigo já foi encaminhado e/ou aceito para publicação, as referências podem manter as normas do periódico — nesse caso, confirme manualmente antes da versão final.",
     });
   }
 }
@@ -654,6 +729,7 @@ function applyProgramDegreeChecks(program: UflaPpgProgram, fields: AcademicField
 export function validateWork(fields: AcademicFields, editorText = "", opts?: { fichaImageProvided?: boolean }): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   addDocumentStructureIssues(fields, editorText, issues);
+  addArticleBasedIssues(fields, editorText, issues);
   const requirements = getWorkTypeRequirements(fields.workType);
   const simpleArticle = fields.workType === "artigo";
 

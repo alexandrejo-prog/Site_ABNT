@@ -12,7 +12,7 @@
 | **Narrativa do projeto / histórico de implementação** | `context.md` (manual de bordo do agente) |
 | **Regras de formatação UFLA/ABNT** | skill `ufla_docx_rules` + `abnt_latest_rules` (`.agents/skills/`) |
 | **Como validar um DOCX / rodar a auditoria** | skill `ufla_docx_compliance` |
-| **Decisões normativas/técnicas** | `docs/decisions/NNN-*.md` (001–012) |
+| **Decisões normativas/técnicas** | `docs/decisions/NNN-*.md` (001–014; **014 = dissertação por artigos**) |
 | **Operação do runner Word self-hosted** | `docs/RUNNER_WORD.md` |
 | **Garantia de conformidade (A4, margens, fontes)** | **Diretiva principal:** DOCX sempre conforme o Manual UFLA, página **A4** (11906×16838 twips retrato) via `UFLA_RULES.page` — validar com `npm run ufla:audit` (11 gates, física A4) |
 
@@ -24,7 +24,7 @@ docs/
 ├── STATUS_ATUAL.md           ← canônico (números/gates/estado da rodada)
 ├── checklist-15-melhorias.md ← checklist ATIVO (melhorias da rodada 29)
 ├── RUNNER_WORD.md            ← operação do runner self-hosted com Word
-├── decisions/                ← decisões canônicas NNN-*.md (001–012)
+├── decisions/                ← decisões canônicas NNN-*.md (001–014)
 └── historico/                ← estado antigo, NÃO é fonte (seções restantes)
     ├── auditoria/            ← relatórios de auditorias anteriores (14/08)
     ├── checkpoint/           ← workslop-assessment (estado 14/08)

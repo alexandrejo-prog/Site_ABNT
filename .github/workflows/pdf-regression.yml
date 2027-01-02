@@ -33,6 +33,27 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\ms-playwright
+            ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
+      - name: Instalar Chromium (Playwright)
+        run: npx playwright install chromium
+      - name: Verificar Microsoft Word COM
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $word = New-Object -ComObject Word.Application
+          try {
+            Write-Host "Microsoft Word disponivel: $($word.Version)"
+          } finally {
+            $word.Quit()
+          }
       - name: Gate de regressão do PDF do Word (vs referência commitada)
         run: npm run ufla:pdfref
       - name: Registrar artefato do gate

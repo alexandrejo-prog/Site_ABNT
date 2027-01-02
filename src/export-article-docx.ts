@@ -10,15 +10,16 @@ import {
   TextRun,
 } from "docx";
 import type { IParagraphOptions } from "docx";
-import { parseEditorContent, importedTableParagraph, importedImageParagraph, buildFootnoteIdMap, buildFootnotes, textRunsWithFootnotes, buildReferenceFootnoteDefinitions, appendFootnoteMarkers, buildXrefResolver, type DocxGenerationInput, type EditorBlock } from "./export-docx";
+import { parseEditorContent, importedTableParagraph, importedImageParagraph, buildFootnoteIdMap, buildFootnotes, textRunsWithFootnotes, buildReferenceFootnoteDefinitions, appendFootnoteMarkers, buildXrefResolver, applyFieldContentSections, reportExportWarnings, type DocxGenerationInput, type EditorBlock } from "./export-docx";
 import { registerXrefResolver, clearXrefRegistry } from "./docx-render-core";
 import type { ImportedTable } from "./imported-tables";
 import { DOCUMENT_STYLES } from "./docx-styles";
 import type { ImportedDocumentImage } from "./imported-images";
-import { UFLA_RULES } from "./ufla-rules";
-import { referenceRunToTextRun, pageNumberHeader as sharedPageNumberHeader } from "./docx-shared";
+import { UFLA_RULES, type AcademicFields } from "./ufla-rules";
+import { referenceRunToTextRun, pageNumberHeader as sharedPageNumberHeader, sortReferencesByAuthorKey } from "./docx-shared";
 import { normalizeReferences } from "./references-normalizer";
 import { cleanMojibakeText, longQuoteParagraph, rawOmmlMarkerParagraph, sourceParagraph, splitParagraphs as coreSplitParagraphs, textRunsFromMarkup as coreTextRunsFromMarkup, tabbedTableBlock } from "./docx-render-core";
+import { normalizeSemicolonKeywords } from "./keyword-normalizer";
 
 const BLACK = "000000";
 const BODY_SIZE = UFLA_RULES.typography.bodyFontSizePt * 2;
@@ -48,10 +49,6 @@ function normalizeComparable(value: string): string {
     .toUpperCase()
     .replace(/\s+/g, " ")
     .trim();
-}
-
-function normalizeSemicolonKeywords(value: string): string {
-  return value.replace(/\s*;\s*/g, "; ").replace(/;\s*$/, "").trim();
 }
 
 function stripLeadingArticleMetadataBlocks(blocks: EditorBlock[], input: DocxGenerationInput): EditorBlock[] {
@@ -184,6 +181,24 @@ function blockToParagraph(
     return [rawOmmlMarkerParagraph(block.text, block.ommlXml)];
   }
   if (block.type === "reference" || normalizeComparable(block.text) === "REFERENCIAS") return [];
+  // Palavras-chave/keywords no corpo: linha iniciada pelo rótulo seguido de
+  // dois-pontos recebe o MESMO formato da linha pré-textual (Manual UFLA
+  // Figuras 3.13/3.14 — rótulo em negrito, espaçamento simples, sem recuo).
+  const bodyKeywords = /^(Palavras-chave|Palabras clave|Mots-clés|Keywords)\s*:\s*(.*)$/is.exec(block.text.trim());
+  if (bodyKeywords && bodyKeywords[2] && block.text.trim().length <= 400) {
+    return [
+      new Paragraph({
+        style: "ufla_palavras_chave",
+        alignment: AlignmentType.BOTH,
+        spacing: { line: SINGLE_LINE, after: UFLA_RULES.spacing.afterParagraphTwip },
+        indent: { firstLine: 0 },
+        children: [
+          run(`${bodyKeywords[1]}: `, { bold: true }),
+          run(normalizeSemicolonKeywords(cleanMojibakeText(bodyKeywords[2])) + "."),
+        ],
+      }),
+    ];
+  }
   const runs = textRunsWithFootnotes(block.text, footnoteIdMap, BODY_SIZE);
   return [new Paragraph({ style: "ufla_corpo_texto", alignment: AlignmentType.BOTH, spacing: { line: ONE_AND_HALF_LINE, after: UFLA_RULES.spacing.afterParagraphTwip }, indent: { firstLine: UFLA_RULES.typography.paragraphFirstLineTwip }, children: runs })];
 }
@@ -219,8 +234,7 @@ function referenceParagraphs(references: string[]): (Paragraph | Table)[] {
   });
 
   children.push(
-    ...deduped
-      .sort((a, b) => a.text.localeCompare(b.text, "pt-BR", { sensitivity: "base" }))
+    ...sortReferencesByAuthorKey(deduped)
       .map(
         (reference) =>
           new Paragraph({
@@ -234,6 +248,19 @@ function referenceParagraphs(references: string[]): (Paragraph | Table)[] {
           }),
       ),
   );
+  return children;
+}
+
+function postTextualParagraphs(fields: AcademicFields): ArticleChild[] {
+  const children: ArticleChild[] = [];
+  if (hasText(fields.apendices)) {
+    children.push(sectionTitle("APÊNDICE A", HeadingLevel.HEADING_1));
+    children.push(...splitParagraphs(fields.apendices).map((line) => paragraph(line)));
+  }
+  if (hasText(fields.anexos)) {
+    children.push(sectionTitle("ANEXOS", HeadingLevel.HEADING_1));
+    children.push(...splitParagraphs(fields.anexos).map((line) => paragraph(line)));
+  }
   return children;
 }
 
@@ -258,6 +285,11 @@ function createArticleDocument(input: DocxGenerationInput): Document {
     bodyBlocks.push(...bodyBlocksWithMarkers);
     references = [];
   }
+
+  const appliedFields = applyFieldContentSections(input.fields, bodyBlocks, "article");
+  bodyBlocks.length = 0;
+  bodyBlocks.push(...appliedFields.blocks);
+  reportExportWarnings(appliedFields.warnings, input.onWarning);
 
   const footnoteIdMap = buildFootnoteIdMap(articleFootnoteDefinitions);
   const footnotes = buildFootnotes(articleFootnoteDefinitions, footnoteIdMap);
@@ -330,6 +362,7 @@ function createArticleDocument(input: DocxGenerationInput): Document {
             : []),
           ...bodyBlocks.flatMap((block) => blockToParagraph(block, input.importedImages ?? [], input.importedTables ?? [], footnoteIdMap)),
           ...referenceParagraphs(references),
+          ...postTextualParagraphs(input.fields),
         ],
       },
     ],

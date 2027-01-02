@@ -81,21 +81,41 @@ export type PreviewSnapshot = Record<string, PreviewSnapshotTemplate>;
 export async function docxDigestFor(input: DocxGenerationInput, generate: (i: DocxGenerationInput) => Promise<Blob>): Promise<string> {
   const blob = await generate(input);
   const zip = new AdmZip(Buffer.from(await blob.arrayBuffer()));
-  const parts = zip
+  const names = zip
     .getEntries()
     .map((e) => e.entryName)
-    .filter((n) => !n.startsWith("docProps/"))
-    .sort()
+    .filter((n) => !n.startsWith("docProps/"));
+
+  // A lib docx sorteia o NOME de word/media/* a cada geração (ex.: media/6llmg…png
+  // vs media/ndnmk…png), o que mudava o digest de qualquer DOCX com imagem.
+  // Endereça mídia pelo CONTEÚDO (sha1): sensível ao arquivo, imune ao nome.
+  const mediaCanonical = new Map<string, string>();
+  for (const n of names) {
+    // Entries de diretório ("word/media/") também casam o prefixo; excluir
+    // (senão o nome-base vira "" e a substituição corrompe todo o XML).
+    if (!n.startsWith("word/media/") || n.endsWith("/")) continue;
+    const buf = zip.readFile(n);
+    const ext = n.slice(n.lastIndexOf("."));
+    const hash = createHash("sha1").update(buf ?? "").digest("hex").slice(0, 16);
+    mediaCanonical.set(n.slice(n.lastIndexOf("/") + 1), `media-${hash}${ext}`);
+  }
+
+  const parts = names
     .map((n) => {
       const buf = zip.readFile(n);
-      if (!buf) return `${n}::<missing>`;
+      let canonical = n;
+      for (const [orig, canon] of mediaCanonical) canonical = canonical.replace(orig, canon);
+      if (!buf) return `${canonical}::<missing>`;
       let xml = buf.toString("utf8");
       if (n === "word/document.xml") {
         // w:id de bookmarks é aleatório por geração; o nome carrega a identidade.
         xml = xml.replace(/(<w:bookmark(?:Start|End)[^>]*w:id=")\d+(")/g, "$10$2");
       }
-      return `${n}::${xml}`;
+      // refs em _rels/.rels, document.xml.rels etc. apontam para o nome sorteado.
+      for (const [orig, canon] of mediaCanonical) xml = xml.split(orig).join(canon);
+      return `${canonical}::${xml}`;
     })
+    .sort()
     .join("\n");
   return createHash("sha256").update(parts).digest("hex").slice(0, 16);
 }

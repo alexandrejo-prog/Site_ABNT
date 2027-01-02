@@ -293,6 +293,11 @@ let fullComplianceStatus: "passed" | "failed" =
 // os auditores respeitam a matriz de tipos (elementos não aplicáveis ao tipo não
 // geram falso positivo) e o resultado é registrado no gates.json.
 const perTypeResults = await runPerTypeGates();
+writeJson("artifacts/ufla-compliance/gates-per-type.json", {
+  schema: "ufla-audit/gates-per-type/v1",
+  generatedAt: new Date().toISOString(),
+  types: perTypeResults,
+});
 const perTypeSummary = Object.entries(perTypeResults)
   .map(([type, r]) => `${type}: ${(r as { passed: boolean }).passed ? "passed" : "failed"}`)
   .join(", ");
