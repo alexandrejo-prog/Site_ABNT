@@ -3,7 +3,6 @@ import type { RenderedManifest } from "./types.js";
 
 export type WordManifest = RenderedManifest & {
   docxSha256?: string;
-  manifestRefreshedAt?: string;
 };
 
 export interface AuditInput {
@@ -63,14 +62,16 @@ export function readWordManifest(path: string): WordManifest | null {
   }
 }
 
-/** Só reaproveita manifest aprovado se ele pertencer ao DOCX atual (sha256 igual). */
+/** Só reaproveita manifest aprovado, renderizado, do DOCX atual e com PDF existente. */
 export function canReuseWordManifest(
   manifest: WordManifest | null,
   docxSha256: string,
+  pdfPath: string,
 ): boolean {
-  if (!manifest || manifest.approved !== true || !docxSha256) return false;
+  if (!manifest || !isWordRendered(manifest) || !docxSha256) return false;
   if (typeof manifest.docxSha256 !== "string" || !manifest.docxSha256) return false;
-  return manifest.docxSha256.toUpperCase() === docxSha256.toUpperCase();
+  if (manifest.docxSha256.toUpperCase() !== docxSha256.toUpperCase()) return false;
+  return Boolean(pdfPath) && existsSync(pdfPath);
 }
 
 export function isWordRendered(manifest: WordManifest | null): boolean {
@@ -92,6 +93,43 @@ export function missingAuditInputsMessage(missing: readonly AuditInput[]): strin
 export function assertAuditInputs(inputs: readonly AuditInput[]): void {
   const missing = findMissingAuditInputs(inputs);
   if (missing.length > 0) throw new Error(missingAuditInputsMessage(missing));
+}
+
+export function renderedLayoutGateStatus(
+  wordRendered: boolean,
+  coverageGaps: readonly string[],
+): "passed" | "failed" {
+  return !wordRendered || coverageGaps.length > 0 ? "failed" : "passed";
+}
+
+export interface AuditOverallInput {
+  testPassed: boolean;
+  wordRendered: boolean;
+  fullCompliancePassed: boolean;
+  renderedLayoutPassed: boolean;
+  formatsCrossPassed: boolean;
+  perTypePhysicalPassed: boolean;
+  previewDiffPassed: boolean;
+  previewPdfReferencePassed: boolean;
+  coverageDocxPdfPassed: boolean;
+  tocPageConsistencyPassed: boolean;
+  footnotePhysicalPassed: boolean;
+}
+
+export function auditOverallStatus(input: AuditOverallInput): "passed" | "failed" {
+  return input.testPassed &&
+    input.wordRendered &&
+    input.fullCompliancePassed &&
+    input.renderedLayoutPassed &&
+    input.formatsCrossPassed &&
+    input.perTypePhysicalPassed &&
+    input.previewDiffPassed &&
+    input.previewPdfReferencePassed &&
+    input.coverageDocxPdfPassed &&
+    input.tocPageConsistencyPassed &&
+    input.footnotePhysicalPassed
+    ? "passed"
+    : "failed";
 }
 
 /** Campos de rendered-analysis.json derivados do estado único de renderização Word. */

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RenderedManifest } from "./types";
@@ -33,11 +33,14 @@ export function renderWithWord(
 ): RenderResult {
   const absDocx = resolve(docxPath);
   if (!existsSync(absDocx)) {
-    return { manifest: null as never, pdfPath: "", ok: false, error: `DOCX não encontrado: ${absDocx}` };
+    const error = `DOCX não encontrado: ${absDocx}`;
+    return { manifest: blankWordManifest(error), pdfPath: "", ok: false, error };
   }
   mkdirSync(workDir, { recursive: true });
   const pdfOut = join(workDir, options.pdfFileName ?? "document.pdf");
   const manifestOut = join(workDir, options.manifestFileName ?? "word-manifest.json");
+  // Nunca aceitar manifest de uma execução anterior como resultado desta.
+  rmSync(manifestOut, { force: true });
 
   const script = join(REPO_ROOT, "scripts", "acceptance", "validate-word.ps1");
   const args = [
@@ -69,10 +72,22 @@ export function renderWithWord(
       manifest = null;
     }
   }
-  const ok = res.status === 0 && manifest?.approved === true;
-  const failure = res.error
+  const ok = res.status === 0 && manifest?.approved === true && manifest?.pagesAfterToc != null;
+  const manifestFailure =
+    res.status === 0 && manifest?.approved === false
+      ? manifest.failures?.[0]?.message
+      : undefined;
+  const processFailure = res.error
     ? String(res.error).slice(0, 400)
     : res.stderr?.slice(0, 400) || `exit ${res.status}`;
+  const failure = manifestFailure || processFailure;
+
+  // Só persiste manifest aprovado (approved=true e pagesAfterToc presente).
+  if (ok && manifest) {
+    writeFileSync(manifestOut, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+  } else {
+    rmSync(manifestOut, { force: true });
+  }
 
   return {
     manifest:
@@ -81,11 +96,11 @@ export function renderWithWord(
         : blankWordManifest(
             failure,
             res.status !== 0 ? "WORD_EXIT" : "WORD_MANIFEST_MISSING",
-            res.status ?? 1,
+            res.status !== 0 ? (res.status ?? 1) : 1,
           ),
     pdfPath: pdfOut,
     ok,
-    error: ok ? undefined : res.stderr?.slice(0, 800) || failure,
+    error: ok ? undefined : failure,
   };
 }
 

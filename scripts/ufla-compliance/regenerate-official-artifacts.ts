@@ -34,11 +34,12 @@ import {
   type AuditInput,
   type WordManifest,
   assertAuditInputs,
-  blankWordManifest,
+  auditOverallStatus,
   buildRenderedAnalysisWordFields,
   canReuseWordManifest,
   isWordRendered,
   readWordManifest,
+  renderedLayoutGateStatus,
 } from "./word-manifest.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -93,15 +94,11 @@ const pdf = join(ROOT, "artifacts", "ufla-compliance", "rendered", "normalized-d
 const pdfCompleto = join(ROOT, "artifacts", "ufla-compliance", "rendered", "completo", "document.pdf");
 const manifestPath = join(ROOT, "artifacts", "ufla-compliance", "rendered", "word-manifest.json");
 const manifestCompletoPath = join(ROOT, "artifacts", "ufla-compliance", "rendered", "completo", "word-manifest.json");
-const physicalPath = join(ROOT, "artifacts", "ufla-compliance", "pdf-physical-analysis.json");
 
 const requiredInputs: AuditInput[] = [
   { label: "baseline", path: baseline },
   { label: "DOCX principal", path: docx },
   { label: "DOCX completo", path: completo },
-  { label: "PDF principal", path: pdf },
-  { label: "PDF completo", path: pdfCompleto },
-  { label: "análise física", path: physicalPath },
 ];
 assertAuditInputs(requiredInputs);
 
@@ -120,18 +117,19 @@ function resolveWordManifest(
   label: string,
   options: RenderWithWordOptions,
 ): WordManifest {
+  const pdfPath = join(workDir, options.pdfFileName ?? "document.pdf");
   const existing = readWordManifest(manifestPathArg);
-  if (existing && canReuseWordManifest(existing, docxDigest)) {
-    console.log(`MANIFEST ${label}: reaproveitado (approved=true, docxSha256 confere).`);
+  if (existing && canReuseWordManifest(existing, docxDigest, pdfPath)) {
+    console.log(`MANIFEST ${label}: reaproveitado (approved=true, pagesAfterToc presente, docxSha256 confere, PDF presente).`);
     return existing;
   }
   if (existing) {
-    console.log(`MANIFEST ${label}: existente não reutilizável (approved=${existing.approved}, docxSha256 confere=${existing.docxSha256?.toUpperCase() === docxDigest}); renderizando via Word.`);
+    console.log(`MANIFEST ${label}: existente não reutilizável (approved=${existing.approved}, pagesAfterToc=${existing.pagesAfterToc ?? "null"}, docxSha256 confere=${existing.docxSha256?.toUpperCase() === docxDigest}, PDF=${existsSync(pdfPath)}); renderizando via Word.`);
   } else {
     console.log(`MANIFEST ${label}: ausente/inválido — renderizando via Word.`);
   }
   const result = renderWithWord(docxPath, workDir, 240, options);
-  if (result.ok && result.manifest.approved === true) {
+  if (result.ok && isWordRendered(result.manifest as WordManifest)) {
     const manifest: WordManifest = { ...result.manifest, docxSha256: docxDigest };
     mkdirSync(dirname(manifestPathArg), { recursive: true });
     writeFileSync(manifestPathArg, JSON.stringify(manifest, null, 2) + "\n", "utf8");
@@ -140,9 +138,7 @@ function resolveWordManifest(
   }
   const reason = result.error ?? result.manifest?.failures?.[0]?.message ?? "Word COM não aprovou a renderização";
   console.log(`MANIFEST ${label}: Word não aprovou — ${reason}`);
-  return result.manifest
-    ? (result.manifest as WordManifest)
-    : blankWordManifest(`${label}: ${reason}`);
+  return result.manifest as WordManifest;
 }
 
 const manifest = resolveWordManifest(
@@ -289,7 +285,7 @@ const coverageGaps = CRITICAL_COVERAGE.filter((k) => {
   const v = (physical.coverage as Record<string, string>)[k];
   return v === "not-detected" || v === "failed";
 });
-const renderedLayoutStatus = !wordRendered || coverageGaps.length > 0 ? "failed" : "passed";
+const renderedLayoutStatus = renderedLayoutGateStatus(wordRendered, coverageGaps);
 
 const { runFullComplianceGate } = await import(pathToFileURL(join(ROOT, "scripts", "ufla-compliance", "gate.ts")).href);
 const { runPerTypeGates } = await import(pathToFileURL(join(ROOT, "scripts", "ufla-compliance", "run-gate-per-type.ts")).href);
@@ -452,19 +448,19 @@ const renderedLayoutEvidence = wordRendered
   : `${noWordRenderReason} Evidência de renderização Word/PDF ausente ou não aprovada nesta rodada. ${tblHeaderSummary}.`;
 
 function computeOverallStatus(): "passed" | "failed" {
-  return testSummary.status === "passed" &&
-    wordRendered &&
-    fullComplianceStatus === "passed" &&
-    renderedLayoutStatus === "passed" &&
-    formatsCrossPassed &&
-    perTypePhysicalPassed &&
-    previewDiffPassed &&
-    previewPdfReferenceStatus === "passed" &&
-    coverageDocxPdfPassed &&
-    tocPageConsistencyPassed &&
-    footnotePhysicalPassed
-    ? "passed"
-    : "failed";
+  return auditOverallStatus({
+    testPassed: testSummary.status === "passed",
+    wordRendered,
+    fullCompliancePassed: fullComplianceStatus === "passed",
+    renderedLayoutPassed: renderedLayoutStatus === "passed",
+    formatsCrossPassed,
+    perTypePhysicalPassed,
+    previewDiffPassed,
+    previewPdfReferencePassed: previewPdfReferenceStatus === "passed",
+    coverageDocxPdfPassed,
+    tocPageConsistencyPassed,
+    footnotePhysicalPassed,
+  });
 }
 
 function buildFullComplianceEvidence(): string {
