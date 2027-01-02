@@ -76,6 +76,21 @@ jobs:
         run: |
           npx vite-node scripts/generate-cpg-fixture.ts
           npx vite-node scripts/ufla-compliance/regen-target-docx.mjs "resumo-expandido-cpg-ufla-4-a-6-paginas-a-lavagem-do-ouro-e-a-lavagem-da-memoria.docx"
+      - name: Verificar manifests do Word antes da auditoria (fallback no script)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $manifests = @(
+            "artifacts/ufla-compliance/rendered/word-manifest.json",
+            "artifacts/ufla-compliance/rendered/completo/word-manifest.json"
+          )
+          foreach ($m in $manifests) {
+            if (Test-Path -LiteralPath $m) {
+              Write-Host "Manifest presente: $m"
+            } else {
+              Write-Host "Manifest ausente: $m - o regenerate-official-artifacts.ts gera via Word COM quando o DOCX existe; se nao, grava manifest fallback (approved=false) sem ENOENT."
+            }
+          }
       - name: Auditoria oficial UFLA (Word COM + artifacts/**)
         run: npm run ufla:audit
       - name: Testes completos com artifacts/** (bloqueante no runner Word)

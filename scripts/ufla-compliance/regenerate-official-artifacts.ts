@@ -28,6 +28,7 @@ import { buildPreviewSnapshot, writePreviewSnapshot, snapshotPath, readCommitted
 import { sourceFingerprint } from "./freshness.js";
 import { countMojibakeLines, MOJIBAKE_RE } from "./mojibake-check.js";
 import type { FootnoteDetectionReport } from "./detect-footer.js";
+import type { RenderedManifest } from "./types.js";
 import { loadDocxPartsFromFile, runOoxmlChecks, evaluateOoxmlGate } from "./ooxml-checks.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -84,8 +85,6 @@ const manifestPath = join(ROOT, "artifacts", "ufla-compliance", "rendered", "wor
 const manifestCompletoPath = join(ROOT, "artifacts", "ufla-compliance", "rendered", "completo", "word-manifest.json");
 const physicalPath = join(ROOT, "artifacts", "ufla-compliance", "pdf-physical-analysis.json");
 
-const manifest = JSON.parse(readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, ""));
-const manifestCompleto = JSON.parse(readFileSync(manifestCompletoPath, "utf8").replace(/^\uFEFF/, ""));
 // --- Word disponível? (cheap) — decide re-render + manifest + análise física ---
 function hasWord(): boolean {
   try {
@@ -98,6 +97,75 @@ function hasWord(): boolean {
     return false;
   }
 }
+
+type WordManifest = RenderedManifest & {
+  docxSha256?: string;
+  manifestRefreshedAt?: string;
+};
+
+function readManifest(path: string): WordManifest | null {
+  if (!existsSync(path)) return null;
+  try {
+    return JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")) as WordManifest;
+  } catch (err) {
+    console.log(`MANIFEST inválido em ${path}: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
+function fallbackManifest(path: string, reason: string): WordManifest {
+  const fallback: WordManifest = {
+    approved: false,
+    openedByRepair: false,
+    openedReadOnly: false,
+    pagesBeforeFields: null,
+    pagesAfterFields: null,
+    pagesAfterToc: null,
+    pdfExported: false,
+    pdfSizeBytes: null,
+    wordVersion: null,
+    warnings: [],
+    failures: [{ code: "WORD_MANIFEST_MISSING", message: reason }],
+    exitCode: 1,
+  };
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(fallback, null, 2) + "\n", "utf8");
+  console.log(`MANIFEST fallback gravado (approved=false): ${path} — ${reason}`);
+  return fallback;
+}
+
+function ensureWordManifest(docxPath: string, pdfPath: string, manifestPathArg: string, label: string): WordManifest {
+  const existing = readManifest(manifestPathArg);
+  if (existing) return existing;
+  if (!existsSync(docxPath)) {
+    return fallbackManifest(manifestPathArg, `${label}: DOCX ausente (${docxPath}); manifest não pôde ser gerado.`);
+  }
+  if (!hasWord()) {
+    return fallbackManifest(manifestPathArg, `${label}: manifest ausente e Microsoft Word COM indisponível.`);
+  }
+  mkdirSync(dirname(manifestPathArg), { recursive: true });
+  const psWord = join(ROOT, "scripts", "acceptance", "validate-word.ps1");
+  try {
+    execSync(
+      `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${psWord}" -DocxPath "${resolve(docxPath)}" -PdfOutput "${resolve(pdfPath)}" -ManifestOutput "${resolve(manifestPathArg)}" -UpdateFields -UpdateToc -TimeoutSeconds 240`,
+      { stdio: "pipe", timeout: 300000 },
+    );
+  } catch (err) {
+    console.log(`MANIFEST ${label}: geração via Word COM falhou — ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const generated = readManifest(manifestPathArg);
+  if (generated) {
+    if (!generated.docxSha256) {
+      generated.docxSha256 = sha256(docxPath);
+      writeFileSync(manifestPathArg, JSON.stringify(generated, null, 2), "utf8");
+    }
+    return generated;
+  }
+  return fallbackManifest(manifestPathArg, `${label}: Word COM não gerou ${manifestPathArg}.`);
+}
+
+const manifest = ensureWordManifest(docx, pdf, manifestPath, "dissertação");
+const manifestCompleto = ensureWordManifest(completo, pdfCompleto, manifestCompletoPath, "completo");
 
 // --- Re-renderiza o PDF de referência do DOCX ATUAL (anti-stale, com skip por digest) ---
 // O rendered/normalized-dissertacao.pdf pode ficar desatualizado quando o DOCX
