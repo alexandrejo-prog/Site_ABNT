@@ -25,7 +25,9 @@ on:
 
 concurrency:
   group: pdf-reference-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Runner self-hosted com Word COM: não cancelar job em execução no meio de uma
+  # sessão Word (evita WINWORD.EXE órfão). Execuções antigas terminam normalmente.
+  cancel-in-progress: false
 
 jobs:
   pdf-reference:
