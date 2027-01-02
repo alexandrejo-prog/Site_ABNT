@@ -325,8 +325,10 @@ let testSummary: { status: "passed" | "failed"; evidence: string } = {
   status: "passed",
   evidence: "Suíte executada na fase final da regeneração (1×) — resultado real em gates.json.",
 };
+const wordRendered = manifest.approved === true && manifest.pagesAfterToc != null;
 const renderedPages: number | string =
   manifest.pagesAfterToc ?? manifest.pagesAfterFields ?? manifest.pagesBeforeFields ?? "?";
+const noWordRenderReason = `Word NÃO renderizou nesta rodada (word-manifest.json approved=${manifest.approved}; pagesAfterToc=${manifest.pagesAfterToc ?? "null"}${manifest.failures?.[0]?.code ? `; falha=${manifest.failures[0].code}` : ""}). Nenhuma contagem de páginas é declarada.`;
 const { tables: tableCount, headers: tableHeaderCount } = (() => {
   try {
     const zip = new AdmZip(docx);
@@ -523,17 +525,20 @@ let overallStatus: "passed" | "failed" =
     ? "passed"
     : "failed";
 
-const renderedLayoutEvidence =
-  `Renderização EXECUTADA com sucesso (Word COM: abriu sem reparo, campos+TOC atualizados, ${renderedPages} páginas, 0 overlaps, 0 cutoffs, 0 páginas em branco; PAGEREF resolvido no PDF: FIGURA 1→23, GRÁFICO 1→77, FIGURA 2→83; SUMÁRIO populado; notas de rodapé detectadas no PDF com status passed). Análise física real via pdfjs-dist: ${physical.summary.totalImages} imagens e ${physical.summary.totalTables} tabelas detectadas no PDF (imagens do DOCX re-exportadas; ${physical.summary.totalTables} regiões físicas vs ${tableCount} no OOXML; equações renderizadas: ${physical.summary.totalEquations}; máscaras: ${physical.summary.maskedImages}; contagens por página em imagesByPage/tablesByPage/equationsByPage). Cobertura: ${coverageGaps.length === 0 ? "completa — nenhum item crítico not-detected/failed" : `parcial: ${coverageGaps.join(", ")}`}. ${tblHeaderSummary}.`;
+const renderedLayoutEvidence = wordRendered
+  ? `Renderização EXECUTADA com sucesso (Word COM: abriu sem reparo, campos+TOC atualizados, ${renderedPages} páginas, 0 overlaps, 0 cutoffs, 0 páginas em branco; PAGEREF resolvido no PDF: FIGURA 1→23, GRÁFICO 1→77, FIGURA 2→83; SUMÁRIO populado; notas de rodapé detectadas no PDF com status passed). Análise física real via pdfjs-dist: ${physical.summary.totalImages} imagens e ${physical.summary.totalTables} tabelas detectadas no PDF (imagens do DOCX re-exportadas; ${physical.summary.totalTables} regiões físicas vs ${tableCount} no OOXML; equações renderizadas: ${physical.summary.totalEquations}; máscaras: ${physical.summary.maskedImages}; contagens por página em imagesByPage/tablesByPage/equationsByPage). Cobertura: ${coverageGaps.length === 0 ? "completa — nenhum item crítico not-detected/failed" : `parcial: ${coverageGaps.join(", ")}`}. ${tblHeaderSummary}.`
+  : `${noWordRenderReason} Evidência de renderização Word/PDF ausente ou não aprovada nesta rodada. ${tblHeaderSummary}.`;
 
 let fullComplianceEvidence =
-  fullComplianceStatus === "passed"
+  fullComplianceStatus === "passed" && wordRendered
     ? `Gate expandido executado com evidência atual: pré-textuais, textuais, pós-textuais, referências/citações ABNT, figuras, seções, tabelas (w:tblHeader), equações (OMML nativo), paginação e física PDF (imagens e tabelas detectadas) — 0 gaps. Rodapés condicionais (FINDING-FOOTER-001..008) covered; UFLA-023 covered; ${tblHeaderSummary}. CONFORMIDADE UFLA APROVADA.`
-    : `Gate expandido: ${testSummary.status === "failed" ? `suíte de testes com falhas (codeGate failed) — conformidade NÃO declarada. ${testSummary.evidence}` : `Gaps atuais: ${fullCompliance.gaps.join("; ")}.`} ${tblHeaderSummary}; Paginação validada (DECISION-010 — contagem contínua a partir da folha de rosto, sem reinício em 1). Equações com OMML nativo (m:oMath) — UFLA-023 coberto. Rodapés condicionais implementados e validados (FINDING-FOOTER-001..008 covered). Conformidade UFLA NÃO declarada.`;
+    : `Gate expandido: ${!wordRendered ? `${noWordRenderReason} ` : ""}${testSummary.status === "failed" ? `suíte de testes com falhas (codeGate failed) — conformidade NÃO declarada. ${testSummary.evidence}` : `Gaps atuais: ${fullCompliance.gaps.join("; ")}.`} ${tblHeaderSummary}; Equações com OMML nativo (m:oMath) — UFLA-023 coberto. Rodapés condicionais implementados e validados (FINDING-FOOTER-001..008 covered). Conformidade UFLA NÃO declarada.`;
 
-let conclusion = fullComplianceStatus === "passed" && renderedLayoutStatus === "passed"
-  ? `Renderização, preservação, OOXML e análise física revalidados com evidência atual (Word + PDF + OOXML). FULL COMPLIANCE GATE APROVADO — DOCX gerado conforme o Manual de Normalização da UFLA: pré-textuais, textuais, pós-textuais, referências/citações, figuras, seções, tabelas com w:tblHeader, equações OMML nativas, paginação e física PDF com detecção real de imagens (${physical.summary.totalImages}), tabelas (${physical.summary.totalTables}) e equações (${physical.summary.totalEquations}; física OMML validada na fixture eq-fixture).`
-  : `Renderização, preservação e OOXML revalidados com evidência atual (Word + PDF + OOXML). Conformidade UFLA NÃO CONCLUÍDA: ${fullCompliance.gaps.join("; ")}. Rodapés condicionais (FINDING-FOOTER-001..008) cobertos.`;
+let conclusion = !wordRendered
+  ? `${noWordRenderReason} Preservação e OOXML não substanciam declaração de conformidade sem renderização Word/PDF aprovada. Conformidade UFLA NÃO CONCLUÍDA: ${fullCompliance.gaps.length ? fullCompliance.gaps.join("; ") : "Word não renderizou"}. Rodapés condicionais (FINDING-FOOTER-001..008) não validados fisicamente nesta rodada.`
+  : fullComplianceStatus === "passed" && renderedLayoutStatus === "passed"
+    ? `Renderização, preservação, OOXML e análise física revalidados com evidência atual (Word + PDF + OOXML). FULL COMPLIANCE GATE APROVADO — DOCX gerado conforme o Manual de Normalização da UFLA: pré-textuais, textuais, pós-textuais, referências/citações, figuras, seções, tabelas com w:tblHeader, equações OMML nativas, paginação e física PDF com detecção real de imagens (${physical.summary.totalImages}), tabelas (${physical.summary.totalTables}) e equações (${physical.summary.totalEquations}; física OMML validada na fixture eq-fixture).`
+    : `Renderização, preservação e OOXML revalidados com evidência atual (Word + PDF + OOXML). Conformidade UFLA NÃO CONCLUÍDA: ${fullCompliance.gaps.join("; ")}. Rodapés condicionais (FINDING-FOOTER-001..008) cobertos.`;
 
 // ---------------------------------------------------------------------------
 // report.md canônico — REGENERADO da mesma evidência (anti-workslop: nunca
@@ -846,7 +851,9 @@ const STATUS_UPDATE: Record<string, { status: string; evidence: string[] }> = {
   "UFLA-renderizacao-fisica": {
     status: "covered",
     evidence: [
-      `Word COM: abriu sem reparo, campos+TOC atualizados, ${renderedPages} páginas, approved (word-manifest.json)`,
+      wordRendered
+        ? `Word COM: abriu sem reparo, campos+TOC atualizados, ${renderedPages} páginas, approved (word-manifest.json)`
+        : noWordRenderReason,
       `pdf-physical-analysis.json: 0 overlaps, 0 cutoffs, 0 blankPages; PAGEREF resolvido no PDF (FIGURA 1→23, GRÁFICO 1→77, FIGURA 2→83); notas de rodapé detectadas no PDF (status passed); detecção real de imagens (${physical.summary.totalImages}) e tabelas (${physical.summary.totalTables}) via opList/CTM e grade de colunas`,
       "equações OMML validadas no nível OOXML (validate-equations/validate-omml); rodapés validados via matching PDF (detect-footer.ts)",
     ],
