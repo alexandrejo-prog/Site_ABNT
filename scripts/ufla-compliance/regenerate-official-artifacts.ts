@@ -136,7 +136,12 @@ function fallbackManifest(path: string, reason: string): WordManifest {
 
 function ensureWordManifest(docxPath: string, pdfPath: string, manifestPathArg: string, label: string): WordManifest {
   const existing = readManifest(manifestPathArg);
-  if (existing) return existing;
+  // Só manifest aprovado pelo Word é cache definitivo. Fallback approved=false
+  // (ou Word sem aprovação) é sempre reavaliado quando Word COM + DOCX existem.
+  if (existing && existing.approved === true) return existing;
+  if (existing) {
+    console.log(`MANIFEST ${label}: existente não aprovado (approved=false) — reavaliando/regerando.`);
+  }
   if (!existsSync(docxPath)) {
     return fallbackManifest(manifestPathArg, `${label}: DOCX ausente (${docxPath}); manifest não pôde ser gerado.`);
   }
